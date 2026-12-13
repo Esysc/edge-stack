@@ -10,3 +10,5 @@ caddy_users/
 __pycache__/
 unsloth_compiled_cache
 .vscode
+.unsloth/
+edge.conf

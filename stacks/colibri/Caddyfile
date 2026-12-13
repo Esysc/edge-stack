@@ -1,0 +1,151 @@
+# Dedicated edge for colibri.
+#
+#   {$COLIBRI_UI_HOST}   -> MFA portal -> colibri UI 127.0.0.1:8790
+#   {$COLIBRI_API_HOST}  -> Bearer key  -> gateway    127.0.0.1:8000
+#
+# The UI host is for humans (password + TOTP). The API host is for IDEs and
+# agents: they cannot do an interactive MFA flow, so it authenticates with
+# colibri's own COLI_API_KEY as a Bearer token.
+{
+	admin off
+	order authenticate first
+	order authorize before reverse_proxy
+
+	security {
+		local identity store localdb {
+			realm local
+			path /var/lib/caddy/users.json
+		}
+
+		messaging email provider localhost-smtp-server {
+			address {$SMTP_HOST}:{$SMTP_PORT}
+			protocol smtp
+			passwordless
+			sender {$SMTP_FROM} "colibri"
+		}
+
+		authentication portal colibri-portal {
+			crypto default token lifetime 90000
+			crypto key sign-verify {env.JWT_SECRET}
+
+			enable identity store localdb
+
+			cookie domain {$COLIBRI_UI_HOST}
+
+			ui {
+				links {
+					"colibri" https://{$COLIBRI_UI_HOST} target_blank
+				}
+			}
+
+			transform user {
+				match origin local
+				action add role authp/user
+				require mfa
+				ui link "My Identity" /auth/whoami
+			}
+		}
+
+		authorization policy colibri-policy {
+			set auth url /auth
+			crypto key verify {env.JWT_SECRET}
+			allow roles authp/admin authp/user
+		}
+	}
+}
+
+(lan_ranges) {
+	remote_ip 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12 127.0.0.0/8 ::1 fc00::/7
+}
+
+# colibri's Host guard and its page-only routes accept only a loopback Host,
+# and the origin check wants the Origin to match it. Rewrite both; Caddy has
+# already made the trust decision (MFA or LAN bypass) before this runs.
+# `-Authorization` drops the portal/basic credential so the UI's own session
+# injection (loopback peer + loopback Host) supplies COLI_API_KEY to the gateway.
+(colibri_ui) {
+	reverse_proxy {$COLIBRI_UI_UPSTREAM} {
+		header_up Host {$COLIBRI_UI_UPSTREAM}
+		header_up Origin http://{$COLIBRI_UI_UPSTREAM}
+		header_up -Authorization
+		flush_interval -1
+	}
+}
+
+# Agents authenticate here with `Authorization: Bearer $COLI_API_KEY`.
+(colibri_api) {
+	reverse_proxy {$COLIBRI_API_UPSTREAM} {
+		header_up Host {$COLIBRI_API_UPSTREAM}
+		flush_interval -1
+	}
+}
+
+{$COLIBRI_UI_HOST} {
+	@trusted_lan {
+		import lan_ranges
+	}
+	@untrusted {
+		not {
+			import lan_ranges
+		}
+	}
+
+	route /auth* {
+		authenticate with colibri-portal
+	}
+
+	route @trusted_lan {
+		import colibri_ui
+	}
+
+	route @untrusted {
+		authorize with colibri-policy
+		import colibri_ui
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+http://{$COLIBRI_UI_HOST} {
+	@trusted_lan {
+		import lan_ranges
+	}
+
+	route @trusted_lan {
+		import colibri_ui
+	}
+
+	route {
+		redir https://{$COLIBRI_UI_HOST}{uri}
+	}
+}
+
+{$COLIBRI_API_HOST} {
+	import colibri_api
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+}
+
+http://{$COLIBRI_API_HOST} {
+	@trusted_lan {
+		import lan_ranges
+	}
+
+	route @trusted_lan {
+		import colibri_api
+	}
+
+	route {
+		redir https://{$COLIBRI_API_HOST}{uri}
+	}
+}

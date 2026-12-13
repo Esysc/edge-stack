@@ -1,0 +1,20 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "colibri": {
+      "name": "colibri",
+      "env": ["COLIBRI_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.colibri.example.com/v1"
+      },
+      "models": {
+        "qwen4-35b-a3b-colibri": {
+          "name": "Qwen4 35B A3B (colibri)",
+          "limit": { "context": 65536 }
+        }
+      }
+    }
+  },
+  "model": "colibri/qwen4-35b-a3b-colibri"
+}
