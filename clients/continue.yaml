@@ -6,7 +6,7 @@ models:
   - name: colibri (remote)
     provider: openai
     model: qwen4-35b-a3b-colibri
-    apiBase: https://api.colibri.example.com/v1
+    apiBase: https://YOUR-HOST/v1
     apiKey: ${{ secrets.COLIBRI_API_KEY }}
     roles:
       - chat

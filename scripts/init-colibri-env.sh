@@ -38,16 +38,15 @@ prompt() {
 
 # Default the domain from the existing unsloth stack when present.
 DEFAULT_DOMAIN="${EDGE_DOMAIN:-}"
-if [ -z "$DEFAULT_DOMAIN" ] && [ -f /data/repos/unsloth-stack/.env ]; then
-    DEFAULT_DOMAIN="$(grep -E '^DOMAIN=' /data/repos/unsloth-stack/.env | head -1 | cut -d= -f2-)"
+if [ -z "$DEFAULT_DOMAIN" ] && [ -f "$ROOT/stacks/unsloth/.env" ]; then
+    DEFAULT_DOMAIN="$(grep -E '^DOMAIN=' "$ROOT/stacks/unsloth/.env" | head -1 | cut -d= -f2-)"
 fi
 DEFAULT_DOMAIN="${DEFAULT_DOMAIN:-example.com}"
 
-UI_HOST="${COLIBRI_UI_HOST:-colibri.$(prompt 'Base domain' "$DEFAULT_DOMAIN")}"
-API_HOST="${COLIBRI_API_HOST:-api.$UI_HOST}"
-ACME_EMAIL="${ACME_EMAIL:-$(prompt 'ACME email' "admin@${UI_HOST#colibri.}")}"
+COLIBRI_HOST="${COLIBRI_HOST:-$(prompt 'Public host (the apex)' "$DEFAULT_DOMAIN")}"
+ACME_EMAIL="${ACME_EMAIL:-$(prompt 'ACME email' "admin@$COLIBRI_HOST")}"
 ADMIN_USERNAME="${ADMIN_USERNAME:-$(prompt 'Portal admin username' admin)}"
-ADMIN_EMAIL="${ADMIN_EMAIL:-$(prompt 'Portal admin email' "admin@${UI_HOST#colibri.}")}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-$(prompt 'Portal admin email' "admin@$COLIBRI_HOST")}"
 
 GENERATED_PASSWORD=0
 if [ -z "${ADMIN_PASSWORD:-}" ]; then
@@ -75,16 +74,14 @@ fi
 JWT_SECRET="${JWT_SECRET:-$(openssl rand -hex 32)}"
 SMTP_HOST="${SMTP_HOST:-127.0.0.1}"
 SMTP_PORT="${SMTP_PORT:-1025}"
-SMTP_FROM="${SMTP_FROM:-colibri@${UI_HOST#colibri.}}"
+SMTP_FROM="${SMTP_FROM:-colibri@$COLIBRI_HOST}"
 
 umask 077
 cat > "$TARGET" <<EOF
-COLIBRI_UI_HOST=$UI_HOST
-COLIBRI_API_HOST=$API_HOST
+COLIBRI_HOST=$COLIBRI_HOST
 ACME_EMAIL=$ACME_EMAIL
 
 COLIBRI_UI_UPSTREAM=127.0.0.1:8790
-COLIBRI_API_UPSTREAM=127.0.0.1:8000
 COLIBRI_READY_TIMEOUT=120
 WAIT_FOR_APP=1
 
@@ -100,8 +97,8 @@ EOF
 chmod 600 "$TARGET"
 
 echo "wrote $TARGET"
-echo "  UI:      https://$UI_HOST"
-echo "  API:     https://$API_HOST/v1"
+echo "  UI:      https://$COLIBRI_HOST/"
+echo "  API:     https://$COLIBRI_HOST/v1"
 [ "$GENERATED_PASSWORD" = 1 ] && echo "  admin:   $ADMIN_USERNAME / $ADMIN_PASSWORD  (change after first login)"
 echo
 echo "next: ./run.sh up colibri --yes"

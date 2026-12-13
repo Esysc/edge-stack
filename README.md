@@ -34,7 +34,7 @@ edge-stack/
 ├── edge.conf.example         # optional path/endpoint overrides
 ├── stacks/colibri/
 │   ├── Dockerfile            # Caddy + caddy-security (greenpau)
-│   ├── Caddyfile             # MFA portal (UI) + Bearer-only API host
+│   ├── Caddyfile             # MFA UI + Bearer API on /v1
 │   ├── docker-compose.yml
 │   ├── entrypoint.sh         # first-boot admin + wait for colibri
 │   ├── .env.example
@@ -59,9 +59,9 @@ keep a copy somewhere else.
 ## Prerequisites
 
 1. Docker + compose, and ports 80/443 forwarded to this host.
-2. DNS:
-   - `colibri.<domain>` → public IP (UI)
-   - `api.colibri.<domain>` → public IP (API)
+2. One DNS name: `COLIBRI_HOST` — the same apex unsloth already uses, e.g.
+   `esysc.internet-box.ch` — pointing at this host's public IP. No subdomains
+   and no second DDNS name are needed.
 3. colibri listening on **loopback** with a key:
    ```bash
    ./start-here.sh --host 127.0.0.1    # from /data/repos/colibri
@@ -75,12 +75,12 @@ keep a copy somewhere else.
 
 ```bash
 cd /data/repos/edge-stack
-./scripts/init-colibri-env.sh          # prompts for domain/password, generates JWT secret
+./scripts/init-colibri-env.sh          # public host, admin password, JWT secret
 ./run.sh up colibri --yes              # stops unsloth if running, builds + starts Caddy
 ./run.sh status
 ```
 
-Then open `https://colibri.<domain>`:
+Then open `https://<COLIBRI_HOST>/`:
 
 1. Sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD` from
    `stacks/colibri/.env`.
@@ -88,8 +88,12 @@ Then open `https://colibri.<domain>`:
 3. After the first login you can delete `ADMIN_PASSWORD` from `.env`; the
    user lives bcrypt-hashed in the `caddy_users` volume.
 
-The API host needs no login: `https://api.colibri.<domain>/v1` with
+The API is on the same host, under `/v1`, and needs no portal login:
+`https://<COLIBRI_HOST>/v1` with
 `Authorization: Bearer $(cat ~/.config/colibri/api-key)`.
+
+Because the apex is shared with unsloth, only one Caddy runs at a time: when
+colibri is up the host serves colibri, when unsloth is up it serves Studio.
 
 ## The switch
 
@@ -117,7 +121,8 @@ Unsloth Studio alone.
 
 ## Clients
 
-Replace `api.colibri.example.com` with your `COLIBRI_API_HOST`.
+Replace `YOUR-HOST` in the examples with your `COLIBRI_HOST`. The API base is
+always `https://YOUR-HOST/v1` — the same host as the UI, just the `/v1` path.
 
 - **opencode** (`~/.config/opencode/opencode.jsonc`): copy
   `clients/opencode.jsonc`; export `COLIBRI_API_KEY`. The provider id makes the
@@ -139,12 +144,15 @@ has no CORS involvement.
   loopback because colibri's DNS-rebinding guard and its page-only routes only
   accept a loopback origin. It strips `Authorization` so the UI's own
   loopback session injection supplies `COLI_API_KEY` to the gateway.
-- **API**: Bearer `COLI_API_KEY` only. Interactive MFA is impossible for
-  agents, so the API host does not use the portal. Treat the key as a
-  credential; rotate it if leaked.
+- **API**: `/v1` on the same host, deliberately **not** behind the portal:
+  interactive MFA is impossible for agents. The gateway enforces the Bearer
+  `COLI_API_KEY`. Caddy proxies `/v1` through the UI process without stripping
+  `Authorization`, so an agent's Bearer goes through, and a browser's session
+  cookie still gets the key injected. Without either, the gateway answers 401.
+  Treat the key as a credential; rotate it if leaked.
 - **Never** expose `8000`/`8790` directly. They should bind `127.0.0.1`.
-- Optional hardening: add a `remote_ip` allowlist on the API host, or a second
-  Caddy `basic_auth` for clients that can send both Basic and Bearer.
+- Optional hardening: add a `remote_ip` allowlist to the `@api` route, or a
+  second Caddy `basic_auth` for clients that can send both Basic and Bearer.
 
 ## Operations
 

@@ -1,11 +1,15 @@
-# Dedicated edge for colibri.
+# Single-host colibri edge.
 #
-#   {$COLIBRI_UI_HOST}   -> MFA portal -> colibri UI 127.0.0.1:8790
-#   {$COLIBRI_API_HOST}  -> Bearer key  -> gateway    127.0.0.1:8000
+#   https://{$COLIBRI_HOST}/          -> MFA portal -> colibri UI 127.0.0.1:8790
+#   https://{$COLIBRI_HOST}/v1/...    -> Bearer key -> through the UI to the gateway
 #
-# The UI host is for humans (password + TOTP). The API host is for IDEs and
-# agents: they cannot do an interactive MFA flow, so it authenticates with
-# colibri's own COLI_API_KEY as a Bearer token.
+# One hostname, so no new DNS: the same name unsloth already uses. Only one
+# Caddy runs at a time, so the host serves colibri when this stack is up and
+# unsloth when that one is.
+#
+# The UI is for humans (password + TOTP). /v1 is for IDEs and agents, which
+# cannot do an interactive MFA flow, so it is not behind the portal: the
+# gateway enforces colibri's own COLI_API_KEY as a Bearer token.
 {
 	admin off
 	order authenticate first
@@ -30,11 +34,11 @@
 
 			enable identity store localdb
 
-			cookie domain {$COLIBRI_UI_HOST}
+			cookie domain {$COLIBRI_HOST}
 
 			ui {
 				links {
-					"colibri" https://{$COLIBRI_UI_HOST} target_blank
+					"colibri" https://{$COLIBRI_HOST}/ target_blank
 				}
 			}
 
@@ -61,7 +65,7 @@
 # colibri's Host guard and its page-only routes accept only a loopback Host,
 # and the origin check wants the Origin to match it. Rewrite both; Caddy has
 # already made the trust decision (MFA or LAN bypass) before this runs.
-# `-Authorization` drops the portal/basic credential so the UI's own session
+# `-Authorization` drops the portal credential so the UI's own session
 # injection (loopback peer + loopback Host) supplies COLI_API_KEY to the gateway.
 (colibri_ui) {
 	reverse_proxy {$COLIBRI_UI_UPSTREAM} {
@@ -72,15 +76,20 @@
 	}
 }
 
-# Agents authenticate here with `Authorization: Bearer $COLI_API_KEY`.
+# The API, on the same origin. It goes through the UI process so a browser's
+# session cookie can still inject COLI_API_KEY, but unlike (colibri_ui) it does
+# NOT strip Authorization: an agent's Bearer token reaches the gateway as-is.
+# With neither, the gateway answers 401.
 (colibri_api) {
-	reverse_proxy {$COLIBRI_API_UPSTREAM} {
-		header_up Host {$COLIBRI_API_UPSTREAM}
+	reverse_proxy {$COLIBRI_UI_UPSTREAM} {
+		header_up Host {$COLIBRI_UI_UPSTREAM}
+		header_up Origin http://{$COLIBRI_UI_UPSTREAM}
 		flush_interval -1
 	}
 }
 
-{$COLIBRI_UI_HOST} {
+{$COLIBRI_HOST} {
+	@api path /v1 /v1/*
 	@trusted_lan {
 		import lan_ranges
 	}
@@ -88,6 +97,11 @@
 		not {
 			import lan_ranges
 		}
+	}
+
+	# API first: no MFA portal, the gateway enforces the Bearer key.
+	route @api {
+		import colibri_api
 	}
 
 	route /auth* {
@@ -112,40 +126,28 @@
 	}
 }
 
-http://{$COLIBRI_UI_HOST} {
+http://{$COLIBRI_HOST} {
+	@api path /v1 /v1/*
 	@trusted_lan {
 		import lan_ranges
+	}
+	@wan {
+		not {
+			import lan_ranges
+		}
+	}
+
+	# Plain HTTP is a LAN convenience only; the internet is redirected first,
+	# so /v1 is never served unencrypted from outside.
+	route @wan {
+		redir https://{$COLIBRI_HOST}{uri}
+	}
+
+	route @api {
+		import colibri_api
 	}
 
 	route @trusted_lan {
 		import colibri_ui
-	}
-
-	route {
-		redir https://{$COLIBRI_UI_HOST}{uri}
-	}
-}
-
-{$COLIBRI_API_HOST} {
-	import colibri_api
-
-	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
-		X-Content-Type-Options "nosniff"
-		-Server
-	}
-}
-
-http://{$COLIBRI_API_HOST} {
-	@trusted_lan {
-		import lan_ranges
-	}
-
-	route @trusted_lan {
-		import colibri_api
-	}
-
-	route {
-		redir https://{$COLIBRI_API_HOST}{uri}
 	}
 }

@@ -6,7 +6,7 @@
       "env": ["COLIBRI_API_KEY"],
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "https://api.colibri.example.com/v1"
+        "baseURL": "https://YOUR-HOST/v1"
       },
       "models": {
         "qwen4-35b-a3b-colibri": {

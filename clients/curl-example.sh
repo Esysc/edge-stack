@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke-test the public API edge. Usage: ./curl-example.sh [api-host]
 set -euo pipefail
-HOST="${1:-api.colibri.example.com}"
+HOST="${1:-YOUR-HOST}"
 KEY="${COLIBRI_API_KEY:-$(cat "$HOME/.config/colibri/api-key" 2>/dev/null || true)}"
 [ -n "$KEY" ] || { echo "set COLIBRI_API_KEY or ~/.config/colibri/api-key" >&2; exit 1; }
 
