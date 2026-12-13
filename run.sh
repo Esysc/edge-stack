@@ -42,6 +42,7 @@ if [ -z "${UNSLOTH_DIR:-}" ]; then
     fi
 fi
 COLI_LAUNCHER="${COLI_LAUNCHER:-/data/repos/colibri/c/coli}"
+COLI_ROOT="$(dirname "$(dirname "$COLI_LAUNCHER")")"
 COLIBRI_KEY_FILE="${COLIBRI_KEY_FILE:-$HOME/.config/colibri/api-key}"
 
 COLIBRI_GATEWAY="${COLIBRI_GATEWAY:-http://127.0.0.1:8000}"
@@ -223,7 +224,7 @@ status() {
         say "    unsloth studio   down"
     fi
     if ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE '(^| )0\.0\.0\.0:8000$|\[::\]:8000$'; then
-        warn "colibri gateway is bound beyond loopback; run ./start-here.sh --host 127.0.0.1"
+        warn "colibri gateway is bound beyond loopback; run: (cd $COLI_ROOT && ./start-here.sh --host 127.0.0.1)"
     fi
 }
 
