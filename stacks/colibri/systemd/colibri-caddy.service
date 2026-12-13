@@ -7,7 +7,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-WorkingDirectory=/data/repos/edge/stacks/colibri
+WorkingDirectory=/data/repos/edge-stack/stacks/colibri
 ExecStart=/usr/bin/docker compose up -d --build
 ExecStop=/usr/bin/docker compose down --remove-orphans
 TimeoutStartSec=0

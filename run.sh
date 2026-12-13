@@ -199,7 +199,7 @@ start_stack() {
 
 status() {
     say ""
-    say "edge status"
+    say "edge-stack status"
     say "  containers:"
     docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null \
         | grep -E '^(colibri-caddy|caddy-proxy)[[:space:]]' \
@@ -245,7 +245,7 @@ logs_stack() {
 
 choose_stack() {
     [ -t 0 ] || die "no stack given and stdin is not a TTY; use: $0 up <colibri|unsloth> --yes"
-    printf 'Which edge?\n  1) colibri  (MFA UI + Bearer API)\n  2) unsloth\n  q) quit\n> '
+    printf 'Which stack?\n  1) colibri  (MFA UI + Bearer API)\n  2) unsloth\n  q) quit\n> '
     local answer
     read -r answer
     case "$answer" in

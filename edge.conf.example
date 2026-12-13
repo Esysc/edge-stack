@@ -1,10 +1,10 @@
 # Copy to edge.conf and adjust. Sourced by run.sh; shell syntax.
 
 # Where the colibri Caddy stack lives (default: <repo>/stacks/colibri)
-# COLIBRI_DIR=/data/repos/edge/stacks/colibri
+# COLIBRI_DIR=/data/repos/edge-stack/stacks/colibri
 
 # Where the unsloth stack lives (default: <repo>/stacks/unsloth).
-# UNSLOTH_DIR=/data/repos/edge/stacks/unsloth
+# UNSLOTH_DIR=/data/repos/edge-stack/stacks/unsloth
 
 # colibri's launcher and API key (used to start/stop the gateway)
 # COLI_LAUNCHER=/data/repos/colibri/c/coli

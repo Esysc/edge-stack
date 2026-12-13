@@ -1,4 +1,4 @@
-# edge
+# edge-stack
 
 One repo, one `run.sh`, two mutually exclusive public edges on this host:
 
@@ -29,7 +29,7 @@ can run at a time; `run.sh` stops the other one before starting the chosen one.
 ## Layout
 
 ```
-edge/
+edge-stack/
 ├── run.sh                    # the switch: colibri <-> unsloth, interactive or --yes
 ├── edge.conf.example         # optional path/endpoint overrides
 ├── stacks/colibri/
@@ -74,7 +74,7 @@ keep a copy somewhere else.
 ## First setup
 
 ```bash
-cd /data/repos/edge
+cd /data/repos/edge-stack
 ./scripts/init-colibri-env.sh          # prompts for domain/password, generates JWT secret
 ./run.sh up colibri --yes              # stops unsloth if running, builds + starts Caddy
 ./run.sh status
