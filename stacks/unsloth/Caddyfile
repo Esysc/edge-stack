@@ -41,7 +41,7 @@
         }
 
         # Authentication portal with MFA
-        authentication portal unsloth-portal {
+        authentication portal edge-portal {
             # JWT configuration for tokens (lifetime in seconds; 90000 = 25 hours)
             crypto default token lifetime 90000
             crypto key sign-verify {env.JWT_SECRET}
@@ -75,7 +75,7 @@
         }
 
         # Authorization policy
-        authorization policy unsloth-policy {
+        authorization policy edge-policy {
             set auth url /auth
             crypto key verify {env.JWT_SECRET}
             allow roles authp/admin authp/user
@@ -101,7 +101,7 @@
     }
 
     route /auth* {
-        authenticate with unsloth-portal
+        authenticate with edge-portal
     }
 
     route @public_api {
@@ -115,7 +115,7 @@
 
     # Internet traffic: full password + MFA flow
     route @untrusted {
-        authorize with unsloth-policy
+        authorize with edge-policy
         import proxy_studio
     }
 

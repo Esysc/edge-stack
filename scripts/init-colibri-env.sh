@@ -43,6 +43,15 @@ if [ -z "$DEFAULT_DOMAIN" ] && [ -f "$ROOT/stacks/unsloth/.env" ]; then
 fi
 DEFAULT_DOMAIN="${DEFAULT_DOMAIN:-example.com}"
 
+# One MFA identity across both stacks: reuse unsloth's JWT secret and bootstrap
+# admin unless the caller overrides them.
+SHARED_ENV="$ROOT/stacks/unsloth/.env"
+shared_val() { [ -f "$SHARED_ENV" ] && grep -E "^$1=" "$SHARED_ENV" | head -1 | cut -d= -f2- || true; }
+[ -n "${JWT_SECRET:-}" ] || JWT_SECRET="$(shared_val JWT_SECRET)"
+[ -n "${ADMIN_USERNAME:-}" ] || ADMIN_USERNAME="$(shared_val ADMIN_USERNAME)"
+[ -n "${ADMIN_PASSWORD:-}" ] || ADMIN_PASSWORD="$(shared_val ADMIN_PASSWORD)"
+[ -n "${ADMIN_EMAIL:-}" ] || ADMIN_EMAIL="$(shared_val ADMIN_EMAIL)"
+
 COLIBRI_HOST="${COLIBRI_HOST:-$(prompt 'Public host (the apex)' "$DEFAULT_DOMAIN")}"
 ACME_EMAIL="${ACME_EMAIL:-$(prompt 'ACME email' "admin@$COLIBRI_HOST")}"
 ADMIN_USERNAME="${ADMIN_USERNAME:-$(prompt 'Portal admin username' admin)}"

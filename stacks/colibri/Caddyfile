@@ -28,7 +28,7 @@
 			sender {$SMTP_FROM} "colibri"
 		}
 
-		authentication portal colibri-portal {
+		authentication portal edge-portal {
 			crypto default token lifetime 90000
 			crypto key sign-verify {env.JWT_SECRET}
 
@@ -50,7 +50,7 @@
 			}
 		}
 
-		authorization policy colibri-policy {
+		authorization policy edge-policy {
 			set auth url /auth
 			crypto key verify {env.JWT_SECRET}
 			allow roles authp/admin authp/user
@@ -105,7 +105,7 @@
 	}
 
 	route /auth* {
-		authenticate with colibri-portal
+		authenticate with edge-portal
 	}
 
 	route @trusted_lan {
@@ -113,7 +113,7 @@
 	}
 
 	route @untrusted {
-		authorize with colibri-policy
+		authorize with edge-policy
 		import colibri_ui
 	}
 

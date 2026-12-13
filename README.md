@@ -47,14 +47,21 @@ edge-stack/
 │   ├── entrypoint.sh         # first-boot admin + logo fetch
 │   ├── run.sh                # starts/stops Caddy and Unsloth Studio
 │   └── systemd/
+├── shared/
+│   └── caddy_users/          # users.json + MFA, shared by both stacks (gitignored)
 ├── scripts/init-colibri-env.sh
 └── clients/                  # opencode, Continue, Cline/Roo, curl
 ```
 
 Both stacks live in this repo: `stacks/colibri` and `stacks/unsloth`. The
-unsloth files and their `caddy_*` state (certs, portal users) were imported from
-the old `unsloth-stack` checkout. Set `UNSLOTH_DIR` in `edge.conf` only if you
-keep a copy somewhere else.
+unsloth files and their Caddy state were imported from the old `unsloth-stack`
+checkout. Set `UNSLOTH_DIR` in `edge.conf` only if you keep a copy elsewhere.
+
+**One identity for both.** The two Caddy containers mount the same
+`shared/caddy_users` and use the same `JWT_SECRET`, so one password and one TOTP
+enrolment work for colibri and unsloth. Switching stacks keeps the portal
+session; you log in once. `init-colibri-env.sh` reuses unsloth's secret and
+bootstrap admin when it creates the colibri `.env`.
 
 ## Prerequisites
 
@@ -86,7 +93,7 @@ Then open `https://<COLIBRI_HOST>/`:
    `stacks/colibri/.env`.
 2. Enrol TOTP when the portal asks (scan the QR with any authenticator).
 3. After the first login you can delete `ADMIN_PASSWORD` from `.env`; the
-   user lives bcrypt-hashed in the `caddy_users` volume.
+   user lives bcrypt-hashed in `shared/caddy_users/users.json`.
 
 The API is on the same host, under `/v1`, and needs no portal login:
 `https://<COLIBRI_HOST>/v1` with
@@ -166,10 +173,10 @@ cd stacks/colibri && ./run.sh validate      # caddy validate inside the image
 # rotate the API key: regenerate, restart colibri, update agent configs
 openssl rand -hex 32 > ~/.config/colibri/api-key
 cd /data/repos/colibri && ./c/coli stop && ./start-here.sh --host 127.0.0.1
-# reset the portal admin (removes users + enrolled MFA)
-docker compose -f stacks/colibri/docker-compose.yml down
-docker volume rm colibri_caddy_users
-./run.sh up colibri --yes
+# reset the shared portal identity (users + enrolled MFA for both stacks)
+./run.sh down all
+sudo rm -rf shared/caddy_users
+./run.sh up colibri --yes      # bootstraps from stacks/colibri/.env
 ```
 
 `stacks/colibri/systemd/colibri-caddy.service` is provided if you want the
