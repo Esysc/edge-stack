@@ -73,23 +73,32 @@
 		header_up Origin http://{$COLIBRI_UI_UPSTREAM}
 		header_up -Authorization
 		flush_interval -1
+		transport http {
+			response_header_timeout 600s
+		}
 	}
 }
 
-# The API, on the same origin. It goes through the UI process so a browser's
-# session cookie can still inject COLI_API_KEY, but unlike (colibri_ui) it does
-# NOT strip Authorization: an agent's Bearer token reaches the gateway as-is.
-# With neither, the gateway answers 401.
+# The API lane, on the same origin. Only a request with a Bearer token reaches
+# it (see @api_bearer). It goes through the UI process so the gateway still sees
+# a loopback Host; unlike (colibri_ui) it does NOT strip Authorization, so the
+# agent's token reaches the gateway as-is.
 (colibri_api) {
 	reverse_proxy {$COLIBRI_UI_UPSTREAM} {
 		header_up Host {$COLIBRI_UI_UPSTREAM}
 		header_up Origin http://{$COLIBRI_UI_UPSTREAM}
 		flush_interval -1
+		transport http {
+			response_header_timeout 600s
+		}
 	}
 }
 
 {$COLIBRI_HOST} {
-	@api path /v1 /v1/*
+	@api_bearer {
+		path /v1 /v1/*
+		header Authorization "Bearer *"
+	}
 	@trusted_lan {
 		import lan_ranges
 	}
@@ -99,8 +108,10 @@
 		}
 	}
 
-	# API first: no MFA portal, the gateway enforces the Bearer key.
-	route @api {
+	# API lane: only a request that presents a Bearer token skips the portal;
+	# the gateway validates it. A /v1 request without one (the browser) falls
+	# through to the MFA/LAN routes below.
+	route @api_bearer {
 		import colibri_api
 	}
 
@@ -127,7 +138,10 @@
 }
 
 http://{$COLIBRI_HOST} {
-	@api path /v1 /v1/*
+	@api_bearer {
+		path /v1 /v1/*
+		header Authorization "Bearer *"
+	}
 	@trusted_lan {
 		import lan_ranges
 	}
@@ -143,7 +157,7 @@ http://{$COLIBRI_HOST} {
 		redir https://{$COLIBRI_HOST}{uri}
 	}
 
-	route @api {
+	route @api_bearer {
 		import colibri_api
 	}
 

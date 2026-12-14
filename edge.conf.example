@@ -13,5 +13,5 @@
 # Local endpoints used for health checks
 # COLIBRI_GATEWAY=http://127.0.0.1:8000
 # COLIBRI_UI=http://127.0.0.1:8790
-# UNSLOTH_HOST=192.168.1.116
+# UNSLOTH_HOST=127.0.0.1
 # UNSLOTH_PORT=8000

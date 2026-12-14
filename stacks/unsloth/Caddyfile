@@ -3,6 +3,10 @@
     reverse_proxy {$STUDIO_HOST}:{$STUDIO_PORT} {
         header_up Host {host}
         header_up X-Real-IP {remote_host}
+        flush_interval -1
+        transport http {
+            response_header_timeout 600s
+        }
     }
 }
 

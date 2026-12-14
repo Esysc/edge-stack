@@ -41,7 +41,7 @@ Edit `.env` with your values:
 
 | Variable | Description | Default |
 |---|---|---|
-| `STUDIO_HOST` | Local IP of the machine running Studio | `192.168.x.x` |
+| `STUDIO_HOST` | Host Studio binds; keep it on loopback, Caddy is the public path | `127.0.0.1` |
 | `STUDIO_PORT` | Port Unsloth Studio listens on | `8000` |
 | `STUDIO_READY_TIMEOUT` | Seconds `run.sh start` waits for Studio to accept connections | `120` |
 | `DOMAIN` | Public domain for reverse proxy | `your-domain.com` |

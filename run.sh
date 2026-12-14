@@ -47,7 +47,7 @@ COLIBRI_KEY_FILE="${COLIBRI_KEY_FILE:-$HOME/.config/colibri/api-key}"
 
 COLIBRI_GATEWAY="${COLIBRI_GATEWAY:-http://127.0.0.1:8000}"
 COLIBRI_UI="${COLIBRI_UI:-http://127.0.0.1:8790}"
-UNSLOTH_HOST="${UNSLOTH_HOST:-192.168.1.116}"
+UNSLOTH_HOST="${UNSLOTH_HOST:-127.0.0.1}"
 UNSLOTH_PORT="${UNSLOTH_PORT:-8000}"
 
 NO_APP=0
@@ -87,6 +87,17 @@ wait_ports_free() {
         [ -z "$(busy_ports)" ] && return 0
         sleep 1
     done
+    return 1
+}
+
+wait_for_edge() {
+    # Caddy's entrypoint in the unsloth stack waits for Studio and its logo
+    # fetch, so the listener can appear well after `compose up` returns.
+    for _ in $(seq 1 60); do
+        ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE ':(443)$' && return 0
+        sleep 1
+    done
+    warn "the edge is not listening on :443 yet; check: ./run.sh logs <stack>"
     return 1
 }
 
@@ -192,6 +203,7 @@ start_stack() {
             ;;
         *) die "unknown stack: $name" ;;
     esac
+    wait_for_edge || true
     status
 }
 
@@ -208,17 +220,17 @@ status() {
     ss -ltnp 2>/dev/null | grep -E ':(80|443)[[:space:]]' | sed 's/^/    /' \
         || say "    (free)"
     say "  apps:"
-    if http_ok "$COLIBRI_GATEWAY/health"; then
+    if container_running colibri-caddy && http_ok "$COLIBRI_GATEWAY/health"; then
         say "    colibri gateway  up    $COLIBRI_GATEWAY"
     else
         say "    colibri gateway  down"
     fi
-    if http_ok "$COLIBRI_UI/"; then
+    if container_running colibri-caddy && http_ok "$COLIBRI_UI/"; then
         say "    colibri UI       up    $COLIBRI_UI"
     else
         say "    colibri UI       down"
     fi
-    if http_ok "http://$UNSLOTH_HOST:$UNSLOTH_PORT/"; then
+    if container_running caddy-proxy && http_ok "http://$UNSLOTH_HOST:$UNSLOTH_PORT/"; then
         say "    unsloth studio   up    http://$UNSLOTH_HOST:$UNSLOTH_PORT"
     else
         say "    unsloth studio   down"

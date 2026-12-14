@@ -95,9 +95,16 @@ Then open `https://<COLIBRI_HOST>/`:
 3. After the first login you can delete `ADMIN_PASSWORD` from `.env`; the
    user lives bcrypt-hashed in `shared/caddy_users/users.json`.
 
-The API is on the same host, under `/v1`, and needs no portal login:
-`https://<COLIBRI_HOST>/v1` with
-`Authorization: Bearer $(cat ~/.config/colibri/api-key)`.
+The API is on the same host, under `/v1`. A request that presents a Bearer
+token skips the portal lane; the gateway validates the token:
+
+```bash
+curl https://<COLIBRI_HOST>/v1/models \
+  -H "Authorization: Bearer $(cat ~/.config/colibri/api-key)"
+```
+
+A `/v1` request **without** a Bearer (the browser's own calls) goes through the
+MFA session instead; no unauthenticated `/v1` is handed to the gateway.
 
 Because the apex is shared with unsloth, only one Caddy runs at a time: when
 colibri is up the host serves colibri, when unsloth is up it serves Studio.
@@ -151,15 +158,19 @@ has no CORS involvement.
   loopback because colibri's DNS-rebinding guard and its page-only routes only
   accept a loopback origin. It strips `Authorization` so the UI's own
   loopback session injection supplies `COLI_API_KEY` to the gateway.
-- **API**: `/v1` on the same host, deliberately **not** behind the portal:
-  interactive MFA is impossible for agents. The gateway enforces the Bearer
-  `COLI_API_KEY`. Caddy proxies `/v1` through the UI process without stripping
-  `Authorization`, so an agent's Bearer goes through, and a browser's session
-  cookie still gets the key injected. Without either, the gateway answers 401.
-  Treat the key as a credential; rotate it if leaked.
+- **API**: `/v1` is fail-closed at the edge. Only a request that presents a
+  Bearer token takes the no-portal API lane; the gateway validates
+  `COLI_API_KEY`. A `/v1` request without a Bearer (the browser) falls through
+  the MFA/LAN routes. Caddy proxies the API lane through the UI process without
+  stripping `Authorization`, so the agent's token reaches the gateway as-is,
+  and the browser session path still gets the key injected by the UI. Treat the
+  key as a credential; rotate it if leaked.
+- **Only Caddy is public.** The colibri gateway/UI and Unsloth Studio bind
+  `127.0.0.1`; Caddy is the only process on `:80/:443`, and trusted LANs reach
+  the apps through Caddy's LAN bypass, not by hitting their ports directly.
 - **Never** expose `8000`/`8790` directly. They should bind `127.0.0.1`.
-- Optional hardening: add a `remote_ip` allowlist to the `@api` route, or a
-  second Caddy `basic_auth` for clients that can send both Basic and Bearer.
+- Optional hardening: add a `remote_ip` allowlist to the `@api_bearer` route, or
+  a second Caddy `basic_auth` for clients that can send both Basic and Bearer.
 
 ## Operations
 
