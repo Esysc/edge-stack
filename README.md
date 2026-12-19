@@ -147,8 +147,11 @@ curl https://<COLIBRI_HOST>/strata/v1/models \
 ```
 
 `./run.sh down strata` stops it; `./run.sh down all` stops the Caddy stacks and
-Strata. Strata is started loopback-only (`--listen 127.0.0.1`) — do not expose
-port 10001 publicly.
+Strata. Strata is started in its `local` access mode on loopback — do not
+expose port 10001 publicly. A non-loopback `STRATA_HOST_ADDR` is passed as
+Strata's `address` access mode with an explicit `--listen`. The launcher uses
+`--tune skip` (configurable with `STRATA_TUNE`) so a saved preset loads without
+re-running Strata's hours-long tuning sweep.
 
 ### Automatic updates
 

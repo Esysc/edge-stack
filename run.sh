@@ -65,13 +65,17 @@ STRATA_ENV_FILE="${STRATA_ENV_FILE:-$STRATA_DIR/.env}"
 STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
 STRATA_PORT="${STRATA_PORT:-10001}"
 STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
-# Keep process/edge.conf values for the update knobs before the .env file is
+# Keep process/edge.conf values for these knobs before the .env file is
 # sourced: stacks/strata/.env is a default, not a higher-precedence override.
 STRATA_AUTO_UPDATE_EXTERNAL="${STRATA_AUTO_UPDATE:-}"
 STRATA_UPDATE_WAIT_EXTERNAL="${STRATA_UPDATE_WAIT:-}"
 STRATA_UPDATE_FEED_EXTERNAL="${STRATA_UPDATE_FEED:-}"
+STRATA_TUNE_EXTERNAL="${STRATA_TUNE:-}"
 STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
 STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
+# A saved preset can request a long tuning sweep. Skip it by default so `up
+# strata` loads the existing model config instead of re-measuring for hours.
+STRATA_TUNE="${STRATA_TUNE:-skip}"
 
 NO_APP=0
 ASSUME_YES=0
@@ -98,8 +102,10 @@ strata_load_env() {
     [ -n "$STRATA_AUTO_UPDATE_EXTERNAL" ] && STRATA_AUTO_UPDATE="$STRATA_AUTO_UPDATE_EXTERNAL"
     [ -n "$STRATA_UPDATE_WAIT_EXTERNAL" ] && STRATA_UPDATE_WAIT="$STRATA_UPDATE_WAIT_EXTERNAL"
     [ -n "$STRATA_UPDATE_FEED_EXTERNAL" ] && STRATA_UPDATE_FEED="$STRATA_UPDATE_FEED_EXTERNAL"
+    [ -n "$STRATA_TUNE_EXTERNAL" ] && STRATA_TUNE="$STRATA_TUNE_EXTERNAL"
     STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
     STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
+    STRATA_TUNE="${STRATA_TUNE:-skip}"
     # The explicit CLI flag has the highest precedence of all.
     [ -n "${AUTO_UPDATE_CLI:-}" ] && STRATA_AUTO_UPDATE="$AUTO_UPDATE_CLI"
     STRATA_UPSTREAM="${STRATA_UPSTREAM:-http://${STRATA_HOST_ADDR}:${STRATA_PORT}}"
@@ -262,7 +268,18 @@ strata_app_up() {
         return 0
     fi
     say "  starting strata (${STRATA_PRESET})..."
-    local args=(launch --preset "$STRATA_PRESET" --access local --listen "$STRATA_HOST_ADDR" --port "$STRATA_PORT" --no-tui --api-key-env STRATA_API_KEY)
+    local -a args=(launch --preset "$STRATA_PRESET" --tune "$STRATA_TUNE" --port "$STRATA_PORT" --no-tui --api-key-env STRATA_API_KEY)
+    case "$STRATA_HOST_ADDR" in
+        127.0.0.1|::1|localhost)
+            # `--access local` means loopback already; Strata rejects an
+            # explicit --listen here because it only accepts a real NIC
+            # address with `--access address`.
+            args+=(--access local)
+            ;;
+        *)
+            args+=(--access address --listen "$STRATA_HOST_ADDR")
+            ;;
+    esac
     STRATA_API_KEY="$STRATA_API_KEY" "$STRATA_BIN" "${args[@]}"
 }
 
