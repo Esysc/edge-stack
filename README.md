@@ -201,7 +201,7 @@ Caddy unit.
 | UI 403 / "Host header not allowed" | Host/Origin rewrite missing from the proxy block |
 | UI "Not connected" | API key not reaching the gateway, or colibri not loopback; check `./run.sh status` and `ss -ltnp` |
 | API 401 | Bearer key does not match the one colibri runs with |
-| API 502 | colibri gateway down or wrong `COLIBRI_API_UPSTREAM` |
+| API 502 | colibri gateway down or wrong `COLIBRI_UI_UPSTREAM` (in `stacks/colibri/.env`, proxied via the UI) / `COLIBRI_GATEWAY` (health check) |
 | Streaming stalls | `flush_interval -1` missing, or an `encode` directive buffering `text/event-stream` |
 | ACME fails | DNS does not resolve here, or 80/443 not reachable |
 | `bind: address already in use` | the other Caddy is still running; use `./run.sh up ...`, which stops it first |

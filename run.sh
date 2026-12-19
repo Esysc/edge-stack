@@ -292,8 +292,10 @@ status() {
     else
         say "    strata api       down"
     fi
-    if ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE '(^| )0\.0\.0\.0:8000$|\[::\]:8000$'; then
-        warn "colibri gateway is bound beyond loopback; run: (cd $COLI_ROOT && ./start-here.sh --host 127.0.0.1)"
+    local nonloop
+    nonloop="$(ss -ltnH 2>/dev/null | awk '{print $4}' | grep -E ':8000$' | grep -vE '^(127\.0\.0\.1|\[::1\]):8000$' || true)"
+    if [ -n "$nonloop" ]; then
+        warn "colibri gateway is bound beyond loopback (${nonloop}); run: (cd $COLI_ROOT && ./start-here.sh --host 127.0.0.1)"
     fi
 }
 
@@ -384,7 +386,10 @@ case "$cmd" in
     "")
         if [ -t 0 ]; then
             stack="$(choose_stack)"
-            start_stack "$stack"
+            case "$stack" in
+                strata) say "==> starting strata"; strata_app_up; status ;;
+                *) start_stack "$stack" ;;
+            esac
         else
             usage
             exit 2

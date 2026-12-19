@@ -27,18 +27,13 @@ STUDIO_READY_TIMEOUT="${STUDIO_READY_TIMEOUT:-120}"
 
 ensure_unsloth_installed() {
     if command -v unsloth &>/dev/null; then
-        echo "    Unsloth CLI found. Running installer to check for upgrades..."
-    else
-        echo "    Unsloth CLI not found. Installing..."
+        return 0
     fi
-    export UNSLOTH_TORCH_UPGRADE=1
-    curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_SKIP_AUTOSTART=1 sh
-    if ! command -v unsloth &>/dev/null; then
-        echo "    ERROR: Installation failed. Install manually:"
-        echo "           curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_SKIP_AUTOSTART=1 sh"
-        return 1
-    fi
-    echo "    Unsloth installed successfully."
+    echo "    ERROR: Unsloth CLI not found. Install it manually (review the installer before running):"
+    echo "           curl -fsSL https://unsloth.ai/install.sh -o /tmp/unsloth-install.sh"
+    echo "           less /tmp/unsloth-install.sh   # review, then run: UNSLOTH_SKIP_AUTOSTART=1 sh /tmp/unsloth-install.sh"
+    echo "    This script does not run remote installers automatically."
+    return 1
 }
 
 is_studio_running() {

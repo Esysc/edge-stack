@@ -232,7 +232,7 @@ cat logs/unsloth-studio.log
 
 Verify Unsloth Studio is listening on the expected address:
 ```bash
-curl http://192.168.x.x:8000
+curl http://127.0.0.1:8000   # or http://$STUDIO_HOST:$STUDIO_PORT per your .env
 ```
 
 Check Caddy logs:

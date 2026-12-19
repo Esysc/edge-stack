@@ -11,7 +11,11 @@ if [[ ! -f "$USER_DB_PATH" ]]; then
     if [[ -z "${ADMIN_USERNAME:-}" || -z "${ADMIN_PASSWORD:-}" || -z "${ADMIN_EMAIL:-}" ]]; then
         echo "ERROR: Required environment variables not set:"
         echo "  ADMIN_USERNAME: ${ADMIN_USERNAME:-not set}"
-        echo "  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-not set}"
+        if [[ -n "${ADMIN_PASSWORD:-}" ]]; then
+            echo "  ADMIN_PASSWORD: (set)"
+        else
+            echo "  ADMIN_PASSWORD: not set"
+        fi
         echo "  ADMIN_EMAIL: ${ADMIN_EMAIL:-not set}"
         exit 1
     fi
@@ -91,17 +95,20 @@ LOGO_FORMAT="none"
 
 # Helper: fetch only if content type is an image (not HTML SPA shell)
 fetch_if_image() {
-    local url="$1" dest="$2"
+    local url="$1" dest="$2" expected="$3"
     local content_type
     content_type=$(curl -sf --max-time 5 -o "$dest" -w "%{content_type}" "$url" 2>/dev/null) || return 1
     case "$content_type" in
-        image/*) return 0 ;;
-        *) rm -f "$dest"; return 1 ;;
+        image/svg+xml) [[ "$expected" == "svg" ]] && return 0 ;;
+        image/png|image/x-icon|image/vnd.microsoft.icon) [[ "$expected" == "png" ]] && return 0 ;;
+        image/*) [[ "$expected" == "png" ]] && return 0 ;; # generic image fallback for png slot
     esac
+    rm -f "$dest"
+    return 1
 }
 
-for logo_path in "/static/logo.svg" "/static/img/logo.svg" "/static/logo.png" "/static/img/logo.png"; do
-    if fetch_if_image "${STUDIO_URL}${logo_path}" "$ASSETS_DIR/logo.svg"; then
+for logo_path in "/static/logo.svg" "/static/img/logo.svg"; do
+    if fetch_if_image "${STUDIO_URL}${logo_path}" "$ASSETS_DIR/logo.svg" svg; then
         echo "Fetched logo from ${STUDIO_URL}${logo_path}"
         LOGO_FORMAT="svg"
         break
@@ -109,9 +116,9 @@ for logo_path in "/static/logo.svg" "/static/img/logo.svg" "/static/logo.png" "/
 done
 
 if [[ "$LOGO_FORMAT" == "none" ]]; then
-    for favicon_path in "/favicon.ico" "/favicon.png"; do
-        if fetch_if_image "${STUDIO_URL}${favicon_path}" "$ASSETS_DIR/logo.png"; then
-            echo "Fetched favicon from ${STUDIO_URL}${favicon_path}"
+    for logo_path in "/static/logo.png" "/static/img/logo.png" "/favicon.ico" "/favicon.png"; do
+        if fetch_if_image "${STUDIO_URL}${logo_path}" "$ASSETS_DIR/logo.png" png; then
+            echo "Fetched logo/favicon from ${STUDIO_URL}${logo_path}"
             LOGO_FORMAT="png"
             break
         fi
