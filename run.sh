@@ -151,8 +151,12 @@ colibri_app_up() {
 
 colibri_app_down() {
     [ "$NO_APP" = 1 ] && return 0
-    http_ok "$COLIBRI_GATEWAY/health" || return 0
     [ -x "$COLI_LAUNCHER" ] || return 0
+    if ! http_ok "$COLIBRI_GATEWAY/health"; then
+        # Still attempt stop in case the process is up but unhealthy/still starting.
+        "$COLI_LAUNCHER" stop >/dev/null 2>&1 || true
+        return 0
+    fi
     say "  stopping colibri gateway..."
     "$COLI_LAUNCHER" stop || warn "colibri stop returned non-zero"
 }
@@ -185,6 +189,11 @@ strata_app_up() {
     [ -f "$STRATA_ENV_FILE" ] || die "strata env missing: $STRATA_ENV_FILE (copy stacks/strata/.env.example and set STRATA_API_KEY)"
     strata_load_env
     [ -n "${STRATA_API_KEY:-}" ] || die "STRATA_API_KEY is missing or empty in $STRATA_ENV_FILE (refusing to start without a pinned API key)"
+    case "$STRATA_API_KEY" in
+        change-me-to-a-long-random-value|replace-me|changeme|CHANGE_ME*)
+            die "STRATA_API_KEY in $STRATA_ENV_FILE is still a placeholder; set a real secret value"
+            ;;
+    esac
     [ -x "$STRATA_BIN" ] || die "strata binary not found: $STRATA_BIN"
     if curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1; then
         say "  strata already up (http://${STRATA_HOST_ADDR}:${STRATA_PORT})"
@@ -200,6 +209,8 @@ strata_app_down() {
     strata_load_env
     [ -x "$STRATA_BIN" ] || return 0
     if ! curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1; then
+        # Still attempt stop in case the process is up but unhealthy/still starting.
+        "$STRATA_BIN" launch --stop >/dev/null 2>&1 || true
         return 0
     fi
     say "  stopping strata..."
