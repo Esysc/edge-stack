@@ -1,6 +1,8 @@
 # Single-host colibri edge.
 #
 #   https://{$COLIBRI_HOST}/          -> MFA portal -> colibri UI 127.0.0.1:8790
+#   https://{$COLIBRI_HOST}/strata/ui/ -> MFA portal -> Strata's browser UI
+#   https://{$COLIBRI_HOST}/strata/v1/... -> Bearer key -> Strata API
 #   https://{$COLIBRI_HOST}/v1/...    -> Bearer key -> through the UI to the gateway
 #
 # One hostname, so no new DNS: the same name unsloth already uses. Only one
@@ -39,6 +41,7 @@
 			ui {
 				links {
 					"colibri" https://{$COLIBRI_HOST}/ target_blank
+					"strata" https://{$COLIBRI_HOST}/strata/ui/ target_blank
 				}
 			}
 
@@ -107,6 +110,23 @@
 	}
 }
 
+# Strata's own browser UI (chat + Monitor tab) under /strata/ui/. Strata
+# serves the page at / and uses relative paths for assets and APIs, so strip
+# that prefix. Rewrite Host/Origin to the loopback upstream: Strata's settings
+# and tool endpoints otherwise treat the proxied page as a foreign origin.
+# Who may open the page is decided by the portal/LAN routes in the site blocks.
+(strata_ui) {
+	uri strip_prefix /strata/ui
+	reverse_proxy {$STRATA_UPSTREAM} {
+		header_up Host {$STRATA_UPSTREAM}
+		header_up Origin http://{$STRATA_UPSTREAM}
+		flush_interval -1
+		transport http {
+			response_header_timeout 600s
+		}
+	}
+}
+
 {$COLIBRI_HOST} {
 	@api_bearer {
 		path /v1 /v1/*
@@ -119,6 +139,19 @@
 	@strata_path {
 		path /strata /strata/*
 	}
+	@strata_ui_root {
+		path /strata/ui
+	}
+	@strata_ui_wan {
+		path /strata/ui /strata/ui/*
+		not {
+			import lan_ranges
+		}
+	}
+	@strata_ui_lan {
+		path /strata/ui /strata/ui/*
+		import lan_ranges
+	}
 	@trusted_lan {
 		import lan_ranges
 	}
@@ -126,6 +159,19 @@
 		not {
 			import lan_ranges
 		}
+	}
+
+	# Strata browser UI: the same MFA portal as colibri's UI, with the LAN
+	# bypass. The redirect keeps relative asset/API paths rooted under /strata/ui/.
+	route @strata_ui_root {
+		redir /strata/ui /strata/ui/ 308
+	}
+	route @strata_ui_wan {
+		authorize with edge-policy
+		import strata_ui
+	}
+	route @strata_ui_lan {
+		import strata_ui
 	}
 
 	# Strata API lane: Bearer required at edge; Strata validates the key.
@@ -177,6 +223,12 @@ http://{$COLIBRI_HOST} {
 	@strata_path {
 		path /strata /strata/*
 	}
+	@strata_ui_root {
+		path /strata/ui
+	}
+	@strata_ui {
+		path /strata/ui/*
+	}
 	@trusted_lan {
 		import lan_ranges
 	}
@@ -190,6 +242,13 @@ http://{$COLIBRI_HOST} {
 	# so /v1 is never served unencrypted from outside.
 	route @wan {
 		redir https://{$COLIBRI_HOST}{uri}
+	}
+
+	route @strata_ui_root {
+		redir /strata/ui /strata/ui/ 308
+	}
+	route @strata_ui {
+		import strata_ui
 	}
 
 	route @strata_bearer {

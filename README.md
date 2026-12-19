@@ -147,6 +147,13 @@ curl https://<COLIBRI_HOST>/strata/v1/models \
   -H "Authorization: Bearer $STRATA_API_KEY"
 ```
 
+Strata's browser UI (chat and Monitor tab) is proxied at
+`https://<COLIBRI_HOST>/strata/ui/`. It is behind the same MFA portal as the
+colibri UI (trusted LANs bypass it). Enter `STRATA_API_KEY` in the page's
+**API key** field — it is kept in that browser only — so the page can read
+`/metrics`, settings and the chat API through the same prefixed paths. The
+standalone `/api-monitor` page is not part of this route; use the Monitor tab.
+
 `./run.sh down strata` stops Strata but leaves Caddy running (it can still serve
 the colibri/unsloth UI lanes); `./run.sh down all` stops everything. To stop
 only the public proxy, use `./run.sh down colibri --no-app`. Set
