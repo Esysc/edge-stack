@@ -130,6 +130,10 @@ cmd_start() {
         echo "    Caddy started."
     fi
 
+    # Always check/upgrade the CLI on start, even when Studio is already
+    # running and would otherwise take the early-return path below.
+    ensure_unsloth_installed
+
     echo "==> Starting Unsloth Studio on ${STUDIO_HOST}:${STUDIO_PORT}..."
     if is_studio_running; then
         local running_pid
@@ -142,8 +146,6 @@ cmd_start() {
         echo "             It may still be loading -- check '$0 logs', or '$0 restart' to relaunch it."
         return 1
     fi
-
-    ensure_unsloth_installed
 
     nohup unsloth studio -H "$STUDIO_HOST" -p "$STUDIO_PORT" \
         >>"$STUDIO_LOG" 2>&1 &

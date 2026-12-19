@@ -65,6 +65,11 @@ STRATA_ENV_FILE="${STRATA_ENV_FILE:-$STRATA_DIR/.env}"
 STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
 STRATA_PORT="${STRATA_PORT:-10001}"
 STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
+# Keep process/edge.conf values for the update knobs before the .env file is
+# sourced: stacks/strata/.env is a default, not a higher-precedence override.
+STRATA_AUTO_UPDATE_EXTERNAL="${STRATA_AUTO_UPDATE:-}"
+STRATA_UPDATE_WAIT_EXTERNAL="${STRATA_UPDATE_WAIT:-}"
+STRATA_UPDATE_FEED_EXTERNAL="${STRATA_UPDATE_FEED:-}"
 STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
 STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
 
@@ -89,9 +94,13 @@ strata_load_env() {
     STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
     STRATA_PORT="${STRATA_PORT:-10001}"
     STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
+    # Restore values supplied by the environment/edge.conf after the source.
+    [ -n "$STRATA_AUTO_UPDATE_EXTERNAL" ] && STRATA_AUTO_UPDATE="$STRATA_AUTO_UPDATE_EXTERNAL"
+    [ -n "$STRATA_UPDATE_WAIT_EXTERNAL" ] && STRATA_UPDATE_WAIT="$STRATA_UPDATE_WAIT_EXTERNAL"
+    [ -n "$STRATA_UPDATE_FEED_EXTERNAL" ] && STRATA_UPDATE_FEED="$STRATA_UPDATE_FEED_EXTERNAL"
     STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
     STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
-    # A CLI flag wins over stacks/strata/.env, whichever order the args came in.
+    # The explicit CLI flag has the highest precedence of all.
     [ -n "${AUTO_UPDATE_CLI:-}" ] && STRATA_AUTO_UPDATE="$AUTO_UPDATE_CLI"
     STRATA_UPSTREAM="${STRATA_UPSTREAM:-http://${STRATA_HOST_ADDR}:${STRATA_PORT}}"
 }
