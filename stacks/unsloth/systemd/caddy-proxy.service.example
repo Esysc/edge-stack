@@ -11,10 +11,10 @@ RemainAfterExit=yes
 # The user must be a member of the 'docker' group to run docker compose commands
 User=your-user
 Group=your-group
-WorkingDirectory=/path/to/unsloth-stack
-EnvironmentFile=/path/to/unsloth-stack/.env
-ExecStart=/usr/bin/docker compose -f /path/to/unsloth-stack/docker-compose.yml up -d caddy
-ExecStop=/usr/bin/docker compose -f /path/to/unsloth-stack/docker-compose.yml down caddy
+WorkingDirectory=/data/repos/edge-stack/stacks/unsloth
+EnvironmentFile=/data/repos/edge-stack/stacks/unsloth/.env
+ExecStart=/usr/bin/docker compose -f /data/repos/edge-stack/stacks/unsloth/docker-compose.yml up -d caddy
+ExecStop=/usr/bin/docker compose -f /data/repos/edge-stack/stacks/unsloth/docker-compose.yml down caddy
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=30

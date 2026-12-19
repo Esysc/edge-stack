@@ -9,14 +9,14 @@ Type=simple
 # Replace 'your-user' and 'your-group' with the actual user and group that should run the service
 User=your-user
 Group=your-group
-WorkingDirectory=/path/to/unsloth-stack
-EnvironmentFile=/path/to/unsloth-stack/.env
+WorkingDirectory=/data/repos/edge-stack/stacks/unsloth
+EnvironmentFile=/data/repos/edge-stack/stacks/unsloth/.env
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin:$HOME/bin
 ExecStart=unsloth studio -H ${STUDIO_HOST} -p ${STUDIO_PORT}
 Restart=on-failure
 RestartSec=5
-StandardOutput=file-append:/path/to/unsloth-stack/logs/unsloth-studio.log
-StandardError=file-append:/path/to/unsloth-stack/logs/unsloth-studio.log
+StandardOutput=file-append:/data/repos/edge-stack/stacks/unsloth/logs/unsloth-studio.log
+StandardError=file-append:/data/repos/edge-stack/stacks/unsloth/logs/unsloth-studio.log
 
 [Install]
 WantedBy=multi-user.target

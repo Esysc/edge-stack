@@ -1,0 +1,16 @@
+[Unit]
+Description=colibri edge (Caddy + MFA UI + Bearer API)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/data/repos/edge-stack/stacks/colibri
+ExecStart=/usr/bin/docker compose up -d --build
+ExecStop=/usr/bin/docker compose down --remove-orphans
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

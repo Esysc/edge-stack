@@ -1,0 +1,16 @@
+name: colibri-remote
+version: 1.0.0
+schema: v1
+
+models:
+  - name: colibri (remote)
+    provider: openai
+    model: qwen4-35b-a3b-colibri
+    apiBase: https://YOUR-HOST/v1
+    apiKey: ${{ secrets.COLIBRI_API_KEY }}
+    roles:
+      - chat
+      - edit
+      - apply
+    defaultCompletionOptions:
+      contextLength: 65536

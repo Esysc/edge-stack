@@ -1,233 +1,430 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# One entry point for the mutually-exclusive public edges on this host:
+#
+#   colibri  -> stacks/colibri (dedicated Caddy: MFA UI + Bearer API)
+#   unsloth  -> stacks/unsloth (Caddy portal + Studio, started by its own run.sh)
+#
+# Both stacks bind :80/:443 (network_mode: host), and unsloth Studio and the
+# colibri gateway both want :8000, so only one stack runs at a time. `up`
+# stops the other stack first, then starts the chosen one.
+#
+# Usage:
+#   ./run.sh                       interactive: choose the stack to expose
+#   ./run.sh up [colibri|unsloth]  switch to that stack (stops the other)
+#   ./run.sh up strata             start the Strata local-inference server
+#   ./run.sh down [colibri|unsloth|strata|all]
+#   ./run.sh status
+#   ./run.sh logs [colibri|unsloth|strata]
+#
+# Options:
+#   -y, --yes, --no-input         never prompt; `up` then needs a stack name
+#   --no-app                      manage only the Caddy proxy, not the app
+#                                 (colibri gateway / unsloth Studio)
+#   -h, --help
+#
+# Environment overrides (or edge.conf next to this script):
+#   COLIBRI_DIR, UNSLOTH_DIR, COLI_LAUNCHER, COLIBRI_KEY_FILE,
+#   COLIBRI_GATEWAY, COLIBRI_UI, UNSLOTH_HOST, UNSLOTH_PORT
+
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PID_DIR="${SCRIPT_DIR}/.pids"
-LOG_DIR="${SCRIPT_DIR}/logs"
-STUDIO_PID_FILE="${PID_DIR}/unsloth-studio.pid"
-STUDIO_LOG="${LOG_DIR}/unsloth-studio.log"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
+[ -f "$ROOT/edge.conf" ] && . "$ROOT/edge.conf"
 
-mkdir -p "$PID_DIR" "$LOG_DIR"
-
-# Load .env if present
-if [[ -f "${SCRIPT_DIR}/.env" ]]; then
-    set -a
-    # shellcheck disable=SC1091
-    source "${SCRIPT_DIR}/.env"
-    set +a
-fi
-
-STUDIO_HOST="${STUDIO_HOST:-192.168.x.x}"
-STUDIO_PORT="${STUDIO_PORT:-8000}"
-# Seconds cmd_start waits for the studio to accept connections. A cold start
-# imports PyTorch/Unsloth/Transformers, so this can take a few minutes.
-STUDIO_READY_TIMEOUT="${STUDIO_READY_TIMEOUT:-120}"
-
-# --- Helpers ---
-
-ensure_unsloth_installed() {
-    if command -v unsloth &>/dev/null; then
-        echo "    Unsloth CLI found. Running installer to check for upgrades..."
+COLIBRI_DIR="${COLIBRI_DIR:-$ROOT/stacks/colibri}"
+if [ -z "${UNSLOTH_DIR:-}" ]; then
+    if [ -d "$ROOT/stacks/unsloth" ]; then
+        UNSLOTH_DIR="$ROOT/stacks/unsloth"
+    elif [ -d "$ROOT/../unsloth-stack" ]; then
+        UNSLOTH_DIR="$ROOT/../unsloth-stack"
     else
-        echo "    Unsloth CLI not found. Installing..."
+        UNSLOTH_DIR="/data/repos/unsloth-stack"
     fi
-    export UNSLOTH_TORCH_UPGRADE=1
-    curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_SKIP_AUTOSTART=1 sh
-    if ! command -v unsloth &>/dev/null; then
-        echo "    ERROR: Installation failed. Install manually:"
-        echo "           curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_SKIP_AUTOSTART=1 sh"
-        return 1
-    fi
-    echo "    Unsloth installed successfully."
+fi
+COLI_LAUNCHER="${COLI_LAUNCHER:-/data/repos/colibri/c/coli}"
+COLI_ROOT="$(dirname "$(dirname "$COLI_LAUNCHER")")"
+COLIBRI_KEY_FILE="${COLIBRI_KEY_FILE:-$HOME/.config/colibri/api-key}"
+
+COLIBRI_GATEWAY="${COLIBRI_GATEWAY:-http://127.0.0.1:8000}"
+COLIBRI_UI="${COLIBRI_UI:-http://127.0.0.1:8790}"
+UNSLOTH_HOST="${UNSLOTH_HOST:-127.0.0.1}"
+UNSLOTH_PORT="${UNSLOTH_PORT:-8000}"
+
+STRATA_DIR="${STRATA_DIR:-$ROOT/stacks/strata}"
+STRATA_BIN="${STRATA_BIN:-$HOME/.local/bin/strata}"
+STRATA_ENV_FILE="${STRATA_ENV_FILE:-$STRATA_DIR/.env}"
+STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
+STRATA_PORT="${STRATA_PORT:-10001}"
+STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
+
+NO_APP=0
+ASSUME_YES=0
+
+say()  { printf '%s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
-is_studio_running() {
-    if [[ -f "$STUDIO_PID_FILE" ]]; then
-        local pid
-        pid=$(cat "$STUDIO_PID_FILE")
-        if kill -0 "$pid" 2>/dev/null; then
-            return 0
-        fi
+strata_load_env() {
+    if [ -f "$STRATA_ENV_FILE" ]; then
+        # shellcheck disable=SC1090
+        . "$STRATA_ENV_FILE"
     fi
+    STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
+    STRATA_PORT="${STRATA_PORT:-10001}"
+    STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
+    STRATA_UPSTREAM="${STRATA_UPSTREAM:-http://${STRATA_HOST_ADDR}:${STRATA_PORT}}"
+}
+
+colibri_public_host() {
+    if [ -n "${COLIBRI_HOST:-}" ]; then
+        printf '%s
+' "$COLIBRI_HOST"
+        return 0
+    fi
+    if [ -f "$COLIBRI_DIR/.env" ]; then
+        local host
+        host="$(grep -E '^COLIBRI_HOST=' "$COLIBRI_DIR/.env" | tail -n1 | cut -d= -f2-)"
+        [ -n "$host" ] && printf '%s
+' "$host"
+    fi
+}
+
+# ---------------------------------------------------------------- helpers
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+container_running() {
+    docker ps --filter "name=^/${1}$" --filter status=running -q 2>/dev/null | grep -q .
+}
+
+http_ok() {
+    curl -fsS -o /dev/null --max-time "${2:-3}" "$1" >/dev/null 2>&1
+}
+
+compose() {
+    local dir="$1"; shift
+    docker compose -f "$dir/docker-compose.yml" --project-directory "$dir" "$@"
+}
+
+busy_ports() {
+    ss -ltnH 2>/dev/null | awk '{print $4}' | grep -E ':(80|443)$' || true
+}
+
+wait_ports_free() {
+    for _ in $(seq 1 30); do
+        [ -z "$(busy_ports)" ] && return 0
+        sleep 1
+    done
     return 1
 }
 
-is_caddy_running() {
-    docker ps --filter "name=caddy-proxy" --filter "status=running" -q 2>/dev/null | grep -q .
-}
-
-wait_for_port() {
-    local host="$1" port="$2" timeout="${3:-10}" elapsed=0
-    while ! (echo >/dev/tcp/"$host"/"$port") 2>/dev/null; do
-        elapsed=$((elapsed + 1))
-        if [[ $elapsed -ge $timeout ]]; then
-            return 1
-        fi
+wait_for_edge() {
+    # Caddy's entrypoint in the unsloth stack waits for Studio and its logo
+    # fetch, so the listener can appear well after `compose up` returns.
+    for _ in $(seq 1 60); do
+        ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE ':(443)$' && return 0
         sleep 1
     done
-    return 0
+    warn "the edge is not listening on :443 yet; check: ./run.sh logs <stack>"
+    return 1
 }
 
-# Blocks until the studio answers on STUDIO_HOST:STUDIO_PORT. Fails fast if the
-# given PID dies while we wait, and reports how long the startup actually took.
-wait_for_studio() {
-    local pid="${1:-}" timeout="$STUDIO_READY_TIMEOUT" start_ts elapsed
-    start_ts=$(date +%s)
-    while ! wait_for_port "$STUDIO_HOST" "$STUDIO_PORT" 2; do
-        elapsed=$(( $(date +%s) - start_ts ))
-        if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
-            echo "    ERROR: Unsloth Studio (PID $pid) exited after ${elapsed}s. Check $STUDIO_LOG"
-            return 1
-        fi
-        if (( elapsed >= timeout )); then
-            echo "    ERROR: Unsloth Studio did not listen on ${STUDIO_HOST}:${STUDIO_PORT} within ${timeout}s."
-            if [[ -n "$pid" ]]; then
-                echo "           PID $pid is still alive and may still be loading. Logs: $STUDIO_LOG"
-            fi
-            return 1
-        fi
-        echo "    Unsloth Studio not ready yet (${elapsed}s/${timeout}s), waiting..."
-        sleep 2
-    done
-    echo "    Unsloth Studio is accepting connections (ready after $(( $(date +%s) - start_ts ))s)."
+# ---------------------------------------------------------------- apps
+
+colibri_app_up() {
+    [ "$NO_APP" = 1 ] && return 0
+    if http_ok "$COLIBRI_GATEWAY/health"; then
+        say "  colibri gateway already up"
+        return 0
+    fi
+    [ -x "$COLI_LAUNCHER" ] || die "colibri launcher not found: $COLI_LAUNCHER"
+    local key=""
+    [ -r "$COLIBRI_KEY_FILE" ] && key="$(cat "$COLIBRI_KEY_FILE")"
+    say "  starting colibri gateway..."
+    COLI_API_KEY="$key" "$COLI_LAUNCHER" start --background --no-browser
 }
 
-# --- Commands ---
+colibri_app_down() {
+    [ "$NO_APP" = 1 ] && return 0
+    [ -x "$COLI_LAUNCHER" ] || return 0
+    if ! http_ok "$COLIBRI_GATEWAY/health"; then
+        # Still attempt stop in case the process is up but unhealthy/still starting.
+        "$COLI_LAUNCHER" stop >/dev/null 2>&1 || true
+        return 0
+    fi
+    say "  stopping colibri gateway..."
+    "$COLI_LAUNCHER" stop || warn "colibri stop returned non-zero"
+}
 
-cmd_start() {
-    echo "==> Starting Caddy proxy..."
-    if is_caddy_running; then
-        echo "    Caddy is already running."
+unsloth_app_up() {
+    if [ "$NO_APP" = 1 ]; then
+        say "  --no-app: starting only the unsloth Caddy container"
+        compose "$UNSLOTH_DIR" up -d
+        return 0
+    fi
+    if [ -x "$UNSLOTH_DIR/run.sh" ]; then
+        ( cd "$UNSLOTH_DIR" && ./run.sh start )
     else
-        docker compose -f "${SCRIPT_DIR}/docker-compose.yml" up -d
-        echo "    Caddy started."
-    fi
-
-    echo "==> Starting Unsloth Studio on ${STUDIO_HOST}:${STUDIO_PORT}..."
-    if is_studio_running; then
-        local running_pid
-        running_pid=$(cat "$STUDIO_PID_FILE")
-        if wait_for_port "$STUDIO_HOST" "$STUDIO_PORT" 1; then
-            echo "    Unsloth Studio is already running (PID $running_pid)."
-            return 0
-        fi
-        echo "    WARNING: PID $running_pid is alive but not accepting connections on ${STUDIO_HOST}:${STUDIO_PORT}."
-        echo "             It may still be loading -- check '$0 logs', or '$0 restart' to relaunch it."
-        return 1
-    fi
-
-    ensure_unsloth_installed
-
-    nohup unsloth studio -H "$STUDIO_HOST" -p "$STUDIO_PORT" \
-        >>"$STUDIO_LOG" 2>&1 &
-    local pid=$!
-    echo "$pid" > "$STUDIO_PID_FILE"
-
-    if ! wait_for_studio "$pid"; then
-        # Drop the PID file only if the process is really gone; a slow start
-        # still owns it and 'status'/'logs' should keep working.
-        kill -0 "$pid" 2>/dev/null || rm -f "$STUDIO_PID_FILE"
-        return 1
-    fi
-
-    echo "    Unsloth Studio started (PID $pid)."
-    echo "    Logs: $STUDIO_LOG"
-}
-
-cmd_stop() {
-    echo "==> Stopping Unsloth Studio..."
-    if is_studio_running; then
-        local pid
-        pid=$(cat "$STUDIO_PID_FILE")
-        kill "$pid" 2>/dev/null || true
-        # Wait up to 10s for graceful shutdown
-        for _ in $(seq 1 10); do
-            if ! kill -0 "$pid" 2>/dev/null; then
-                break
-            fi
-            sleep 1
-        done
-        # Force kill if still alive
-        if kill -0 "$pid" 2>/dev/null; then
-            echo "    Force killing PID $pid..."
-            kill -9 "$pid" 2>/dev/null || true
-        fi
-        rm -f "$STUDIO_PID_FILE"
-        echo "    Unsloth Studio stopped."
-    else
-        echo "    Unsloth Studio is not running."
-        rm -f "$STUDIO_PID_FILE"
-    fi
-
-    echo "==> Stopping Caddy proxy..."
-    if is_caddy_running; then
-        docker compose -f "${SCRIPT_DIR}/docker-compose.yml" down
-        echo "    Caddy stopped."
-    else
-        echo "    Caddy is not running."
+        warn "no $UNSLOTH_DIR/run.sh; starting only the unsloth Caddy container"
+        compose "$UNSLOTH_DIR" up -d
     fi
 }
 
-cmd_restart() {
-    cmd_stop
-    sleep 1
-    cmd_start
+unsloth_app_down() {
+    [ "$NO_APP" = 1 ] && return 0
+    if [ -x "$UNSLOTH_DIR/run.sh" ]; then
+        ( cd "$UNSLOTH_DIR" && ./run.sh stop ) || warn "unsloth stop returned non-zero"
+    else
+        compose "$UNSLOTH_DIR" down --remove-orphans >/dev/null 2>&1 || true
+    fi
 }
 
-cmd_status() {
-    echo "==> Unsloth Stack Status"
-    echo ""
-
-    if is_caddy_running; then
-        echo "  Caddy:       running"
-    else
-        echo "  Caddy:       stopped"
+strata_app_up() {
+    [ "$NO_APP" = 1 ] && return 0
+    [ -f "$STRATA_ENV_FILE" ] || die "strata env missing: $STRATA_ENV_FILE (copy stacks/strata/.env.example and set STRATA_API_KEY)"
+    strata_load_env
+    [ -n "${STRATA_API_KEY:-}" ] || die "STRATA_API_KEY is missing or empty in $STRATA_ENV_FILE (refusing to start without a pinned API key)"
+    case "$STRATA_API_KEY" in
+        change-me-to-a-long-random-value|replace-me|changeme|CHANGE_ME*)
+            die "STRATA_API_KEY in $STRATA_ENV_FILE is still a placeholder; set a real secret value"
+            ;;
+    esac
+    [ -x "$STRATA_BIN" ] || die "strata binary not found: $STRATA_BIN"
+    if curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1; then
+        say "  strata already up (http://${STRATA_HOST_ADDR}:${STRATA_PORT})"
+        return 0
     fi
+    say "  starting strata (${STRATA_PRESET})..."
+    local args=(launch --preset "$STRATA_PRESET" --access local --listen "$STRATA_HOST_ADDR" --port "$STRATA_PORT" --no-tui --api-key-env STRATA_API_KEY)
+    STRATA_API_KEY="$STRATA_API_KEY" "$STRATA_BIN" "${args[@]}"
+}
 
-    if is_studio_running; then
-        local studio_pid
-        studio_pid=$(cat "$STUDIO_PID_FILE")
-        if wait_for_port "$STUDIO_HOST" "$STUDIO_PORT" 1; then
-            echo "  Studio:      running (PID $studio_pid)"
+strata_app_down() {
+    [ "$NO_APP" = 1 ] && return 0
+    strata_load_env
+    [ -x "$STRATA_BIN" ] || return 0
+    if ! curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1; then
+        # Still attempt stop in case the process is up but unhealthy/still starting.
+        "$STRATA_BIN" launch --stop >/dev/null 2>&1 || true
+        return 0
+    fi
+    say "  stopping strata..."
+    "$STRATA_BIN" launch --stop || warn "strata stop returned non-zero"
+}
+
+strata_health() {
+    strata_load_env
+    curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1
+}
+
+# ---------------------------------------------------------------- proxies
+
+colibri_proxy_up() {
+    [ -d "$COLIBRI_DIR" ] || die "colibri stack not found: $COLIBRI_DIR"
+    [ -f "$COLIBRI_DIR/.env" ] || die "$COLIBRI_DIR/.env missing: run scripts/init-colibri-env.sh"
+    say "  building/starting colibri Caddy..."
+    compose "$COLIBRI_DIR" up -d --build
+}
+
+colibri_proxy_down() {
+    [ -d "$COLIBRI_DIR" ] || return 0
+    compose "$COLIBRI_DIR" down --remove-orphans >/dev/null 2>&1 || true
+}
+
+unsloth_proxy_down() {
+    [ -d "$UNSLOTH_DIR" ] || return 0
+    compose "$UNSLOTH_DIR" down --remove-orphans >/dev/null 2>&1 || true
+}
+
+# ---------------------------------------------------------------- stacks
+
+stop_stack() {
+    local name="$1" quiet="${2:-}"
+    case "$name" in
+        colibri)
+            [ "$quiet" = quiet ] || say "-> stopping colibri"
+            colibri_proxy_down
+            colibri_app_down
+            ;;
+        unsloth)
+            [ "$quiet" = quiet ] || say "-> stopping unsloth"
+            unsloth_app_down
+            unsloth_proxy_down
+            ;;
+        all)
+            stop_stack colibri "$quiet"
+            stop_stack unsloth "$quiet"
+            ;;
+        *) die "unknown stack: $name" ;;
+    esac
+}
+
+start_stack() {
+    local name="$1"
+    case "$name" in
+        colibri)
+            say "==> exposing colibri"
+            stop_stack unsloth quiet
+            colibri_app_up
+            wait_ports_free || die "ports 80/443 still busy after stopping unsloth"
+            colibri_proxy_up
+            ;;
+        unsloth)
+            say "==> exposing unsloth"
+            stop_stack colibri quiet
+            wait_ports_free || die "ports 80/443 still busy after stopping colibri"
+            unsloth_app_up
+            ;;
+        *) die "unknown stack: $name" ;;
+    esac
+    wait_for_edge || true
+    status
+}
+
+# ---------------------------------------------------------------- status / logs
+
+status() {
+    say ""
+    say "edge-stack status"
+    say "  containers:"
+    docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null \
+        | grep -E '^(colibri-caddy|caddy-proxy)[[:space:]]' \
+        | sed 's/^/    /' || say "    (none)"
+    say "  :80/:443 owners:"
+    ss -ltnp 2>/dev/null | grep -E ':(80|443)[[:space:]]' | sed 's/^/    /' \
+        || say "    (free)"
+    say "  apps:"
+    if container_running colibri-caddy && http_ok "$COLIBRI_GATEWAY/health"; then
+        say "    colibri gateway  up    $COLIBRI_GATEWAY"
+    else
+        say "    colibri gateway  down"
+    fi
+    if container_running colibri-caddy && http_ok "$COLIBRI_UI/"; then
+        say "    colibri UI       up    $COLIBRI_UI"
+    else
+        say "    colibri UI       down"
+    fi
+    if container_running caddy-proxy && http_ok "http://$UNSLOTH_HOST:$UNSLOTH_PORT/"; then
+        say "    unsloth studio   up    http://$UNSLOTH_HOST:$UNSLOTH_PORT"
+    else
+        say "    unsloth studio   down"
+    fi
+    strata_load_env
+    if strata_health; then
+        local strata_public=""
+        local strata_host
+        strata_host="$(colibri_public_host || true)"
+        [ -n "$strata_host" ] && strata_public=" (https://${strata_host}/strata/v1)"
+        say "    strata api       up    http://${STRATA_HOST_ADDR}:${STRATA_PORT}${strata_public}"
+    else
+        say "    strata api       down"
+    fi
+    local nonloop
+    nonloop="$(ss -ltnH 2>/dev/null | awk '{print $4}' | grep -E ':8000$' | grep -vE '^(127\.0\.0\.1|\[::1\]):8000$' || true)"
+    if [ -n "$nonloop" ]; then
+        warn "colibri gateway is bound beyond loopback (${nonloop}); run: (cd $COLI_ROOT && ./start-here.sh --host 127.0.0.1)"
+    fi
+}
+
+logs_stack() {
+    local name="$1"
+    case "$name" in
+        colibri)
+            docker logs -f --tail=100 colibri-caddy
+            ;;
+        unsloth)
+            docker logs -f --tail=100 caddy-proxy
+            ;;
+        *) die "unknown stack: $name" ;;
+    esac
+}
+
+# ---------------------------------------------------------------- prompts
+
+choose_stack() {
+    [ -t 0 ] || die "no stack given and stdin is not a TTY; use: $0 up <colibri|unsloth> --yes"
+    printf 'Which stack?\n  1) colibri  (MFA UI + Bearer API)\n  2) unsloth\n  3) strata   (local inference API only)\n  q) quit\n> '
+    local answer
+    read -r answer
+    case "$answer" in
+        1|colibri|c) echo colibri ;;
+        2|unsloth|u) echo unsloth ;;
+        3|strata|s) echo strata ;;
+        q|quit|Q) exit 0 ;;
+        *) die "invalid choice: $answer" ;;
+    esac
+}
+
+# ---------------------------------------------------------------- main
+
+cmd=""
+stack=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        up|start|switch) cmd=up ;;
+        down|stop)       cmd=down ;;
+        status)          cmd=status ;;
+        logs)            cmd=logs ;;
+        -y|--yes|--no-input|--non-interactive) ASSUME_YES=1 ;;
+        --no-app)        NO_APP=1 ;;
+        -h|--help)       usage; exit 0 ;;
+        colibri|unsloth|all|strata) stack="$1" ;;
+        *) die "unknown argument: $1 (try --help)" ;;
+    esac
+    shift
+done
+
+[ -n "$stack" ] || stack="${EDGE_STACK:-}"
+
+case "$cmd" in
+    up)
+        [ -n "$stack" ] || {
+            [ "$ASSUME_YES" = 1 ] && die "up needs a stack with --yes: colibri, unsloth, or strata"
+            stack="$(choose_stack)"
+        }
+        case "$stack" in
+            strata) say "==> starting strata"; strata_app_up; status ;;
+            *) start_stack "$stack" ;;
+        esac
+        ;;
+    down)
+        [ -n "$stack" ] || stack=all
+        case "$stack" in
+            strata) say "-> stopping strata"; strata_app_down ;;
+            all) stop_stack all; strata_app_down ;;
+            *) stop_stack "$stack" ;;
+        esac
+        status
+        ;;
+    status)
+        status
+        ;;
+    logs)
+        [ -n "$stack" ] || {
+            [ "$ASSUME_YES" = 1 ] && die "logs needs a stack with --yes: colibri, unsloth, or strata"
+            stack="$(choose_stack)"
+        }
+        case "$stack" in
+            strata) strata_load_env; tail -f "${STRATA_LOG:-$HOME/.local/state/strata/serve.log}" ;;
+            *) logs_stack "$stack" ;;
+        esac
+        ;;
+    "")
+        if [ -t 0 ]; then
+            stack="$(choose_stack)"
+            case "$stack" in
+                strata) say "==> starting strata"; strata_app_up; status ;;
+                *) start_stack "$stack" ;;
+            esac
         else
-            echo "  Studio:      starting (PID $studio_pid) -- not accepting connections yet"
+            usage
+            exit 2
         fi
-    else
-        echo "  Studio:      stopped"
-    fi
-
-    echo ""
-    echo "  Endpoint:    http://${STUDIO_HOST}:${STUDIO_PORT}"
-    echo "  Logs:        ${STUDIO_LOG}"
-}
-
-cmd_logs() {
-    if [[ -f "$STUDIO_LOG" ]]; then
-        tail -f "$STUDIO_LOG"
-    else
-        echo "No logs found at $STUDIO_LOG"
-        return 1
-    fi
-}
-
-# --- Main ---
-
-usage() {
-    echo "Usage: $0 {start|stop|restart|status|logs}"
-    echo ""
-    echo "  start    Start Caddy proxy and Unsloth Studio"
-    echo "  stop     Stop both services gracefully"
-    echo "  restart  Stop then start"
-    echo "  status   Show running state of both services"
-    echo "  logs     Tail Unsloth Studio logs"
-    exit 1
-}
-
-case "${1:-}" in
-    start)   cmd_start ;;
-    stop)    cmd_stop ;;
-    restart) cmd_restart ;;
-    status)  cmd_status ;;
-    logs)    cmd_logs ;;
-    *)       usage ;;
+        ;;
 esac

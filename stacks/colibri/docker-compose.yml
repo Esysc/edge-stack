@@ -1,0 +1,19 @@
+services:
+  caddy:
+    build: .
+    image: colibri-caddy:local
+    container_name: colibri-caddy
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      - ../../shared/caddy_users:/var/lib/caddy
+    stop_grace_period: 10s
+
+volumes:
+  caddy_data:
+  caddy_config:
