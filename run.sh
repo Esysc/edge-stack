@@ -11,9 +11,10 @@
 # Usage:
 #   ./run.sh                       interactive: choose the stack to expose
 #   ./run.sh up [colibri|unsloth]  switch to that stack (stops the other)
-#   ./run.sh down [colibri|unsloth|all]
+#   ./run.sh up strata             start the Strata local-inference server
+#   ./run.sh down [colibri|unsloth|strata|all]
 #   ./run.sh status
-#   ./run.sh logs [colibri|unsloth]
+#   ./run.sh logs [colibri|unsloth|strata]
 #
 # Options:
 #   -y, --yes, --no-input         never prompt; `up` then needs a stack name
@@ -50,6 +51,13 @@ COLIBRI_UI="${COLIBRI_UI:-http://127.0.0.1:8790}"
 UNSLOTH_HOST="${UNSLOTH_HOST:-127.0.0.1}"
 UNSLOTH_PORT="${UNSLOTH_PORT:-8000}"
 
+STRATA_DIR="${STRATA_DIR:-$ROOT/stacks/strata}"
+STRATA_BIN="${STRATA_BIN:-$HOME/.local/bin/strata}"
+STRATA_ENV_FILE="${STRATA_ENV_FILE:-$STRATA_DIR/.env}"
+STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
+STRATA_PORT="${STRATA_PORT:-10001}"
+STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
+
 NO_APP=0
 ASSUME_YES=0
 
@@ -59,6 +67,17 @@ die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 usage() {
     sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+strata_load_env() {
+    if [ -f "$STRATA_ENV_FILE" ]; then
+        # shellcheck disable=SC1090
+        . "$STRATA_ENV_FILE"
+    fi
+    STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
+    STRATA_PORT="${STRATA_PORT:-10001}"
+    STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
+    STRATA_UPSTREAM="${STRATA_UPSTREAM:-http://${STRATA_HOST_ADDR}:${STRATA_PORT}}"
 }
 
 # ---------------------------------------------------------------- helpers
@@ -141,6 +160,38 @@ unsloth_app_down() {
     else
         compose "$UNSLOTH_DIR" down --remove-orphans >/dev/null 2>&1 || true
     fi
+}
+
+strata_app_up() {
+    [ "$NO_APP" = 1 ] && return 0
+    strata_load_env
+    [ -x "$STRATA_BIN" ] || die "strata binary not found: $STRATA_BIN"
+    if curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1; then
+        say "  strata already up (http://${STRATA_HOST_ADDR}:${STRATA_PORT})"
+        return 0
+    fi
+    say "  starting strata (${STRATA_PRESET})..."
+    local args=(launch --preset "$STRATA_PRESET" --access local --listen "$STRATA_HOST_ADDR" --port "$STRATA_PORT" --no-tui)
+    if [ -n "${STRATA_API_KEY:-}" ]; then
+        args+=(--api-key-env STRATA_API_KEY)
+    fi
+    STRATA_API_KEY="${STRATA_API_KEY:-}" "$STRATA_BIN" "${args[@]}"
+}
+
+strata_app_down() {
+    [ "$NO_APP" = 1 ] && return 0
+    strata_load_env
+    [ -x "$STRATA_BIN" ] || return 0
+    if ! curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1; then
+        return 0
+    fi
+    say "  stopping strata..."
+    "$STRATA_BIN" launch --stop || warn "strata stop returned non-zero"
+}
+
+strata_health() {
+    strata_load_env
+    curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- proxies
@@ -235,6 +286,12 @@ status() {
     else
         say "    unsloth studio   down"
     fi
+    strata_load_env
+    if strata_health; then
+        say "    strata api       up    http://${STRATA_HOST_ADDR}:${STRATA_PORT} (https://${COLIBRI_HOST:-esysc.internet-box.ch}/strata/v1)"
+    else
+        say "    strata api       down"
+    fi
     if ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE '(^| )0\.0\.0\.0:8000$|\[::\]:8000$'; then
         warn "colibri gateway is bound beyond loopback; run: (cd $COLI_ROOT && ./start-here.sh --host 127.0.0.1)"
     fi
@@ -257,12 +314,13 @@ logs_stack() {
 
 choose_stack() {
     [ -t 0 ] || die "no stack given and stdin is not a TTY; use: $0 up <colibri|unsloth> --yes"
-    printf 'Which stack?\n  1) colibri  (MFA UI + Bearer API)\n  2) unsloth\n  q) quit\n> '
+    printf 'Which stack?\n  1) colibri  (MFA UI + Bearer API)\n  2) unsloth\n  3) strata   (local inference API only)\n  q) quit\n> '
     local answer
     read -r answer
     case "$answer" in
         1|colibri|c) echo colibri ;;
         2|unsloth|u) echo unsloth ;;
+        3|strata|s) echo strata ;;
         q|quit|Q) exit 0 ;;
         *) die "invalid choice: $answer" ;;
     esac
@@ -282,7 +340,7 @@ while [ $# -gt 0 ]; do
         -y|--yes|--no-input|--non-interactive) ASSUME_YES=1 ;;
         --no-app)        NO_APP=1 ;;
         -h|--help)       usage; exit 0 ;;
-        colibri|unsloth|all) stack="$1" ;;
+        colibri|unsloth|all|strata) stack="$1" ;;
         *) die "unknown argument: $1 (try --help)" ;;
     esac
     shift
@@ -293,14 +351,21 @@ done
 case "$cmd" in
     up)
         [ -n "$stack" ] || {
-            [ "$ASSUME_YES" = 1 ] && die "up needs a stack with --yes: colibri or unsloth"
+            [ "$ASSUME_YES" = 1 ] && die "up needs a stack with --yes: colibri, unsloth, or strata"
             stack="$(choose_stack)"
         }
-        start_stack "$stack"
+        case "$stack" in
+            strata) say "==> starting strata"; strata_app_up; status ;;
+            *) start_stack "$stack" ;;
+        esac
         ;;
     down)
         [ -n "$stack" ] || stack=all
-        stop_stack "$stack"
+        case "$stack" in
+            strata) say "-> stopping strata"; strata_app_down ;;
+            all) stop_stack all; strata_app_down ;;
+            *) stop_stack "$stack" ;;
+        esac
         status
         ;;
     status)
@@ -308,10 +373,13 @@ case "$cmd" in
         ;;
     logs)
         [ -n "$stack" ] || {
-            [ "$ASSUME_YES" = 1 ] && die "logs needs a stack with --yes: colibri or unsloth"
+            [ "$ASSUME_YES" = 1 ] && die "logs needs a stack with --yes: colibri, unsloth, or strata"
             stack="$(choose_stack)"
         }
-        logs_stack "$stack"
+        case "$stack" in
+            strata) strata_load_env; tail -f "${STRATA_LOG:-$HOME/.local/state/strata/serve.log}" ;;
+            *) logs_stack "$stack" ;;
+        esac
         ;;
     "")
         if [ -t 0 ]; then

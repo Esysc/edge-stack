@@ -94,10 +94,30 @@
 	}
 }
 
+# Strata local-inference API (OpenAI-compatible), same host under /strata/v1.
+# Strata enforces its own Bearer key; Caddy admits only requests that present
+# one and strips the /strata prefix so Strata sees /v1/...
+(strata_api) {
+	uri strip_prefix /strata
+	reverse_proxy {$STRATA_UPSTREAM} {
+		flush_interval -1
+		transport http {
+			response_header_timeout 600s
+		}
+	}
+}
+
 {$COLIBRI_HOST} {
 	@api_bearer {
 		path /v1 /v1/*
 		header Authorization "Bearer *"
+	}
+	@strata_bearer {
+		path /strata/v1 /strata/v1/*
+		header Authorization "Bearer *"
+	}
+	@strata_path {
+		path /strata /strata/*
 	}
 	@trusted_lan {
 		import lan_ranges
@@ -106,6 +126,14 @@
 		not {
 			import lan_ranges
 		}
+	}
+
+	# Strata API lane: Bearer required at edge; Strata validates the key.
+	route @strata_bearer {
+		import strata_api
+	}
+	route @strata_path {
+		respond "Bearer token required" 401
 	}
 
 	# API lane: only a request that presents a Bearer token skips the portal;
@@ -142,6 +170,13 @@ http://{$COLIBRI_HOST} {
 		path /v1 /v1/*
 		header Authorization "Bearer *"
 	}
+	@strata_bearer {
+		path /strata/v1 /strata/v1/*
+		header Authorization "Bearer *"
+	}
+	@strata_path {
+		path /strata /strata/*
+	}
 	@trusted_lan {
 		import lan_ranges
 	}
@@ -155,6 +190,13 @@ http://{$COLIBRI_HOST} {
 	# so /v1 is never served unencrypted from outside.
 	route @wan {
 		redir https://{$COLIBRI_HOST}{uri}
+	}
+
+	route @strata_bearer {
+		import strata_api
+	}
+	route @strata_path {
+		respond "Bearer token required" 401
 	}
 
 	route @api_bearer {
