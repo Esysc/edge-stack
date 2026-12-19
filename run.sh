@@ -80,6 +80,20 @@ strata_load_env() {
     STRATA_UPSTREAM="${STRATA_UPSTREAM:-http://${STRATA_HOST_ADDR}:${STRATA_PORT}}"
 }
 
+colibri_public_host() {
+    if [ -n "${COLIBRI_HOST:-}" ]; then
+        printf '%s
+' "$COLIBRI_HOST"
+        return 0
+    fi
+    if [ -f "$COLIBRI_DIR/.env" ]; then
+        local host
+        host="$(grep -E '^COLIBRI_HOST=' "$COLIBRI_DIR/.env" | tail -n1 | cut -d= -f2-)"
+        [ -n "$host" ] && printf '%s
+' "$host"
+    fi
+}
+
 # ---------------------------------------------------------------- helpers
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -144,7 +158,11 @@ colibri_app_down() {
 }
 
 unsloth_app_up() {
-    [ "$NO_APP" = 1 ] && return 0
+    if [ "$NO_APP" = 1 ]; then
+        say "  --no-app: starting only the unsloth Caddy container"
+        compose "$UNSLOTH_DIR" up -d
+        return 0
+    fi
     if [ -x "$UNSLOTH_DIR/run.sh" ]; then
         ( cd "$UNSLOTH_DIR" && ./run.sh start )
     else
@@ -164,18 +182,17 @@ unsloth_app_down() {
 
 strata_app_up() {
     [ "$NO_APP" = 1 ] && return 0
+    [ -f "$STRATA_ENV_FILE" ] || die "strata env missing: $STRATA_ENV_FILE (copy stacks/strata/.env.example and set STRATA_API_KEY)"
     strata_load_env
+    [ -n "${STRATA_API_KEY:-}" ] || die "STRATA_API_KEY is missing or empty in $STRATA_ENV_FILE (refusing to start without a pinned API key)"
     [ -x "$STRATA_BIN" ] || die "strata binary not found: $STRATA_BIN"
     if curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1; then
         say "  strata already up (http://${STRATA_HOST_ADDR}:${STRATA_PORT})"
         return 0
     fi
     say "  starting strata (${STRATA_PRESET})..."
-    local args=(launch --preset "$STRATA_PRESET" --access local --listen "$STRATA_HOST_ADDR" --port "$STRATA_PORT" --no-tui)
-    if [ -n "${STRATA_API_KEY:-}" ]; then
-        args+=(--api-key-env STRATA_API_KEY)
-    fi
-    STRATA_API_KEY="${STRATA_API_KEY:-}" "$STRATA_BIN" "${args[@]}"
+    local args=(launch --preset "$STRATA_PRESET" --access local --listen "$STRATA_HOST_ADDR" --port "$STRATA_PORT" --no-tui --api-key-env STRATA_API_KEY)
+    STRATA_API_KEY="$STRATA_API_KEY" "$STRATA_BIN" "${args[@]}"
 }
 
 strata_app_down() {
@@ -288,7 +305,11 @@ status() {
     fi
     strata_load_env
     if strata_health; then
-        say "    strata api       up    http://${STRATA_HOST_ADDR}:${STRATA_PORT} (https://${COLIBRI_HOST:-esysc.internet-box.ch}/strata/v1)"
+        local strata_public=""
+        local strata_host
+        strata_host="$(colibri_public_host || true)"
+        [ -n "$strata_host" ] && strata_public=" (https://${strata_host}/strata/v1)"
+        say "    strata api       up    http://${STRATA_HOST_ADDR}:${STRATA_PORT}${strata_public}"
     else
         say "    strata api       down"
     fi

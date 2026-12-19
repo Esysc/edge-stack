@@ -1,15 +1,18 @@
 # edge-stack
 
-One repo, one `run.sh`, two mutually exclusive public edges on this host:
+One repo, one `run.sh`, for the local AI stacks on this host:
 
 | Stack | What is exposed | Auth |
 |---|---|---|
-| `colibri` | chat UI + OpenAI/Anthropic API | UI: password + TOTP (caddy-security) · API: Bearer `COLI_API_KEY` |
+| `colibri` | chat UI + OpenAI/Anthropic API (`/v1`) | UI: password + TOTP (caddy-security) · API: Bearer `COLI_API_KEY` |
 | `unsloth` | Unsloth Studio | its Caddy portal (imported from `unsloth-stack`) |
+| `strata` | local OpenAI-compatible inference API (`/strata/v1`) | Bearer `STRATA_API_KEY` (enforced by Strata; Caddy requires a Bearer on `/strata/v1`) |
 
-Both Caddy stacks use `network_mode: host`, so both want `:80` and `:443`.
-Unsloth Studio and the colibri gateway also both want `:8000`. Only one stack
-can run at a time; `run.sh` stops the other one before starting the chosen one.
+`colibri` and `unsloth` are mutually exclusive public edges (both Caddy stacks
+use `network_mode: host` on `:80/:443`, and both apps want `:8000`). `strata`
+is a local backend process (default `127.0.0.1:10001`) managed by `run.sh` and
+proxied through the active colibri Caddy at `https://<COLIBRI_HOST>/strata/v1`
+(no extra Caddy/ports).
 
 ```
                          :80/:443
@@ -34,7 +37,7 @@ edge-stack/
 ├── edge.conf.example         # optional path/endpoint overrides
 ├── stacks/colibri/
 │   ├── Dockerfile            # Caddy + caddy-security (greenpau)
-│   ├── Caddyfile             # MFA UI + Bearer API on /v1
+│   ├── Caddyfile             # MFA UI + Bearer API on /v1 and /strata/v1
 │   ├── docker-compose.yml
 │   ├── entrypoint.sh         # first-boot admin + wait for colibri
 │   ├── .env.example
@@ -47,6 +50,8 @@ edge-stack/
 │   ├── entrypoint.sh         # first-boot admin + logo fetch
 │   ├── run.sh                # starts/stops Caddy and Unsloth Studio
 │   └── systemd/
+├── stacks/strata/
+│   └── .env.example          # STRATA_API_KEY + listen/preset (real .env is gitignored)
 ├── shared/
 │   └── caddy_users/          # users.json + MFA, shared by both stacks (gitignored)
 ├── scripts/init-colibri-env.sh
@@ -109,16 +114,47 @@ MFA session instead; no unauthenticated `/v1` is handed to the gateway.
 Because the apex is shared with unsloth, only one Caddy runs at a time: when
 colibri is up the host serves colibri, when unsloth is up it serves Studio.
 
+## Strata (local inference API)
+
+Strata is a local OpenAI-compatible server (managed separately from the Caddy
+stacks). It is exposed on the same host at `/strata/v1` through the colibri
+Caddy (Bearer required; Strata validates its own key).
+
+```bash
+cd /data/repos/edge-stack
+cp stacks/strata/.env.example stacks/strata/.env
+# edit stacks/strata/.env: set STRATA_API_KEY (keep secret), preset/port as needed
+chmod 600 stacks/strata/.env
+
+./run.sh up colibri --yes    # public edge (serves /strata/v1)
+./run.sh up strata --yes     # starts strata bound to 127.0.0.1:10001 with the pinned key
+./run.sh status
+```
+
+Smoke test:
+
+```bash
+curl https://<COLIBRI_HOST>/strata/v1/models \
+  -H "Authorization: Bearer $STRATA_API_KEY"
+```
+
+`./run.sh down strata` stops it; `./run.sh down all` stops the Caddy stacks and
+Strata. Strata is started loopback-only (`--listen 127.0.0.1`) — do not expose
+port 10001 publicly.
+
 ## The switch
 
 ```bash
-./run.sh                     # interactive: 1) colibri, 2) unsloth, q) quit
+./run.sh                     # interactive: 1) colibri, 2) unsloth, 3) strata, q) quit
 ./run.sh up colibri          # switch (stops unsloth first)
 ./run.sh up unsloth          # switch back (stops colibri)
+./run.sh up strata           # start Strata local backend (no Caddy switch)
 ./run.sh down colibri        # stop only this stack's proxy + app
+./run.sh down strata
 ./run.sh down all
 ./run.sh status
 ./run.sh logs colibri
+./run.sh logs strata
 ```
 
 Non-interactive (cron, systemd, scripts):
