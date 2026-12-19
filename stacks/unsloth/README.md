@@ -27,7 +27,7 @@ Caddy handles TLS termination (automatic HTTPS via Let's Encrypt), MFA authentic
 - A **public domain** with DNS A record pointing to your machine's public IP
 - Port **80** and **443** open on your router/firewall
 
-Unsloth Studio is checked on each start and the installer is run so it can install or upgrade the CLI if needed.
+Unsloth Studio is checked on each start: the official installer runs so it can install or upgrade the CLI. Set `UNSLOTH_AUTO_UPDATE=0` in `.env` to keep a manually managed CLI instead.
 
 ## Setup
 
@@ -44,6 +44,9 @@ Edit `.env` with your values:
 | `STUDIO_HOST` | Host Studio binds; keep it on loopback, Caddy is the public path | `127.0.0.1` |
 | `STUDIO_PORT` | Port Unsloth Studio listens on | `8000` |
 | `STUDIO_READY_TIMEOUT` | Seconds `run.sh start` waits for Studio to accept connections | `120` |
+| `UNSLOTH_AUTO_UPDATE` | Run the official installer on every start (`0` disables) | `1` |
+| `UNSLOTH_INSTALLER_URL` | Installer URL used by the auto-update check | `https://unsloth.ai/install.sh` |
+| `UNSLOTH_TORCH_UPGRADE` | Passed to the installer as `UNSLOTH_TORCH_UPGRADE` | `1` |
 | `DOMAIN` | Public domain for reverse proxy | `your-domain.com` |
 | `ADMIN_USERNAME` | Initial admin username for MFA portal | `admin` |
 | `ADMIN_PASSWORD` | Initial admin password (bcrypt-hashed at boot) | *(required)* |
