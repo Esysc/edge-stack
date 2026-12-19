@@ -37,7 +37,7 @@
 #   COLIBRI_DIR, UNSLOTH_DIR, COLI_LAUNCHER, COLIBRI_KEY_FILE,
 #   COLIBRI_GATEWAY, COLIBRI_UI, UNSLOTH_HOST, UNSLOTH_PORT,
 #   STRATA_BIN, STRATA_ENV_FILE, STRATA_AUTO_UPDATE, STRATA_UPDATE_WAIT,
-#   STRATA_AUTO_EDGE
+#   STRATA_AUTO_EDGE, STRATA_TUNE
 
 set -euo pipefail
 
@@ -79,9 +79,9 @@ STRATA_TUNE_EXTERNAL="${STRATA_TUNE:-}"
 STRATA_AUTO_EDGE_EXTERNAL="${STRATA_AUTO_EDGE:-}"
 STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
 STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
-# A saved preset can request a long tuning sweep. Skip it by default so `up
-# strata` loads the existing model config instead of re-measuring for hours.
-STRATA_TUNE="${STRATA_TUNE:-skip}"
+# Optional tuning override. When unset, Strata uses the chosen preset's own
+# tune setting (IQ1_M 128K requests thorough); set quick/skip to override it.
+STRATA_TUNE="${STRATA_TUNE:-}"
 # Strata has no Caddy of its own: the public /strata/v1 URL is served by the
 # colibri Caddy container. Bring that proxy up with Strata unless told not to.
 STRATA_AUTO_EDGE="${STRATA_AUTO_EDGE:-1}"
@@ -116,7 +116,7 @@ strata_load_env() {
     [ -n "$STRATA_AUTO_EDGE_EXTERNAL" ] && STRATA_AUTO_EDGE="$STRATA_AUTO_EDGE_EXTERNAL"
     STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
     STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
-    STRATA_TUNE="${STRATA_TUNE:-skip}"
+    STRATA_TUNE="${STRATA_TUNE:-}"
     STRATA_AUTO_EDGE="${STRATA_AUTO_EDGE:-1}"
     # The explicit CLI flag has the highest precedence of all.
     [ -n "${AUTO_UPDATE_CLI:-}" ] && STRATA_AUTO_UPDATE="$AUTO_UPDATE_CLI"
@@ -282,7 +282,10 @@ strata_app_up() {
         return 0
     fi
     say "  starting strata (${STRATA_PRESET})..."
-    local -a args=(launch --preset "$STRATA_PRESET" --tune "$STRATA_TUNE" --port "$STRATA_PORT" --no-tui --api-key-env STRATA_API_KEY)
+    local -a args=(launch --preset "$STRATA_PRESET" --port "$STRATA_PORT" --no-tui --api-key-env STRATA_API_KEY)
+    if [ -n "$STRATA_TUNE" ]; then
+        args+=(--tune "$STRATA_TUNE")
+    fi
     case "$STRATA_HOST_ADDR" in
         127.0.0.1|::1|localhost)
             # `--access local` means loopback already; Strata rejects an

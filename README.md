@@ -154,8 +154,11 @@ only the public proxy, use `./run.sh down colibri --no-app`. Set
 want `up strata` to leave Caddy alone. Strata is started in its `local` access
 mode on loopback — do not expose port 10001 publicly. A non-loopback
 `STRATA_HOST_ADDR` is passed as Strata's `address` access mode with an explicit
-`--listen`. The launcher uses `--tune skip` (configurable with `STRATA_TUNE`) so
-a saved preset loads without re-running Strata's hours-long tuning sweep.
+`--listen`. Tuning is **not** skipped: the launcher passes no `--tune` unless
+`STRATA_TUNE` is set, so the chosen preset's own setting applies (`IQ1_M 128K`
+requests `thorough`, which can take hours on a fresh start). Set
+`STRATA_TUNE=quick` or `STRATA_TUNE=skip` only if you deliberately want a
+shorter start.
 
 ### Automatic updates
 
