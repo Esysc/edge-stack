@@ -4,17 +4,20 @@
 #
 #   colibri  -> stacks/colibri (dedicated Caddy: MFA UI + Bearer API)
 #   unsloth  -> stacks/unsloth (Caddy portal + Studio, started by its own run.sh)
-#   strata   -> local OpenAI-compatible inference API (no Caddy of its own)
+#   strata   -> local OpenAI-compatible inference API (uses the colibri Caddy
+#               edge for /strata/v1 and /strata/ui/, but starts no colibri app)
 #
 # colibri and unsloth both bind :80/:443 (network_mode: host), and unsloth Studio
 # and the colibri gateway both want :8000, so only one public stack runs at a
 # time. `up` stops the other one first. Strata is proxied through colibri at
-# /strata/v1 and never binds a public port.
+# /strata/v1 and /strata/ui/ and never binds a public port. `up strata` also
+# brings up that colibri Caddy proxy (unless --no-edge), stopping an unsloth
+# proxy if needed.
 #
 # Usage:
 #   ./run.sh                       interactive: choose the stack to expose
 #   ./run.sh up [colibri|unsloth]  switch to that stack (stops the other)
-#   ./run.sh up strata             start Strata (checks signed updates first)
+#   ./run.sh up strata             start Strata + public Caddy edge (checks signed updates first)
 #   ./run.sh down [colibri|unsloth|strata|all]
 #   ./run.sh update strata         check/apply Strata updates in place
 #   ./run.sh update strata --check  only report what would change
@@ -25,6 +28,8 @@
 #   -y, --yes, --no-input         never prompt; `up` then needs a stack name
 #   --no-app                      manage only the Caddy proxy, not the app
 #                                 (colibri gateway / unsloth Studio)
+#   --edge, --no-edge             with `up strata`, start/skip the colibri Caddy
+#                                 proxy for /strata/v1 and /strata/ui/
 #   --update, --no-update         force/skip the Strata update check on start
 #   --check                       with `update strata`, only check the feed
 #   -h, --help
@@ -32,7 +37,8 @@
 # Environment overrides (or edge.conf next to this script):
 #   COLIBRI_DIR, UNSLOTH_DIR, COLI_LAUNCHER, COLIBRI_KEY_FILE,
 #   COLIBRI_GATEWAY, COLIBRI_UI, UNSLOTH_HOST, UNSLOTH_PORT,
-#   STRATA_BIN, STRATA_ENV_FILE, STRATA_AUTO_UPDATE, STRATA_UPDATE_WAIT
+#   STRATA_BIN, STRATA_ENV_FILE, STRATA_AUTO_UPDATE, STRATA_UPDATE_WAIT,
+#   STRATA_AUTO_EDGE, STRATA_TUNE
 
 set -euo pipefail
 
@@ -65,18 +71,28 @@ STRATA_ENV_FILE="${STRATA_ENV_FILE:-$STRATA_DIR/.env}"
 STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
 STRATA_PORT="${STRATA_PORT:-10001}"
 STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
-# Keep process/edge.conf values for the update knobs before the .env file is
+# Keep process/edge.conf values for these knobs before the .env file is
 # sourced: stacks/strata/.env is a default, not a higher-precedence override.
 STRATA_AUTO_UPDATE_EXTERNAL="${STRATA_AUTO_UPDATE:-}"
 STRATA_UPDATE_WAIT_EXTERNAL="${STRATA_UPDATE_WAIT:-}"
 STRATA_UPDATE_FEED_EXTERNAL="${STRATA_UPDATE_FEED:-}"
+STRATA_TUNE_EXTERNAL="${STRATA_TUNE:-}"
+STRATA_AUTO_EDGE_EXTERNAL="${STRATA_AUTO_EDGE:-}"
 STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
 STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
+# Optional tuning override. When unset, Strata uses the chosen preset's own
+# tune setting (IQ1_M 128K requests thorough); set quick/skip to override it.
+STRATA_TUNE="${STRATA_TUNE:-}"
+# Strata has no Caddy of its own: the public /strata/v1 API and /strata/ui/
+# page are served by the colibri Caddy container. Bring that proxy up with
+# Strata unless told not to.
+STRATA_AUTO_EDGE="${STRATA_AUTO_EDGE:-1}"
 
 NO_APP=0
 ASSUME_YES=0
 CHECK_ONLY=0
 AUTO_UPDATE_CLI=""
+EDGE_CLI=""
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -98,10 +114,15 @@ strata_load_env() {
     [ -n "$STRATA_AUTO_UPDATE_EXTERNAL" ] && STRATA_AUTO_UPDATE="$STRATA_AUTO_UPDATE_EXTERNAL"
     [ -n "$STRATA_UPDATE_WAIT_EXTERNAL" ] && STRATA_UPDATE_WAIT="$STRATA_UPDATE_WAIT_EXTERNAL"
     [ -n "$STRATA_UPDATE_FEED_EXTERNAL" ] && STRATA_UPDATE_FEED="$STRATA_UPDATE_FEED_EXTERNAL"
+    [ -n "$STRATA_TUNE_EXTERNAL" ] && STRATA_TUNE="$STRATA_TUNE_EXTERNAL"
+    [ -n "$STRATA_AUTO_EDGE_EXTERNAL" ] && STRATA_AUTO_EDGE="$STRATA_AUTO_EDGE_EXTERNAL"
     STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
     STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
+    STRATA_TUNE="${STRATA_TUNE:-}"
+    STRATA_AUTO_EDGE="${STRATA_AUTO_EDGE:-1}"
     # The explicit CLI flag has the highest precedence of all.
     [ -n "${AUTO_UPDATE_CLI:-}" ] && STRATA_AUTO_UPDATE="$AUTO_UPDATE_CLI"
+    [ -n "${EDGE_CLI:-}" ] && STRATA_AUTO_EDGE="$EDGE_CLI"
     STRATA_UPSTREAM="${STRATA_UPSTREAM:-http://${STRATA_HOST_ADDR}:${STRATA_PORT}}"
 }
 
@@ -259,11 +280,27 @@ strata_app_up() {
     strata_apply_updates
     if curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1; then
         say "  strata already up (http://${STRATA_HOST_ADDR}:${STRATA_PORT})"
+        strata_edge_up
         return 0
     fi
     say "  starting strata (${STRATA_PRESET})..."
-    local args=(launch --preset "$STRATA_PRESET" --access local --listen "$STRATA_HOST_ADDR" --port "$STRATA_PORT" --no-tui --api-key-env STRATA_API_KEY)
+    local -a args=(launch --preset "$STRATA_PRESET" --port "$STRATA_PORT" --no-tui --api-key-env STRATA_API_KEY)
+    if [ -n "$STRATA_TUNE" ]; then
+        args+=(--tune "$STRATA_TUNE")
+    fi
+    case "$STRATA_HOST_ADDR" in
+        127.0.0.1|::1|localhost)
+            # `--access local` means loopback already; Strata rejects an
+            # explicit --listen here because it only accepts a real NIC
+            # address with `--access address`.
+            args+=(--access local)
+            ;;
+        *)
+            args+=(--access address --listen "$STRATA_HOST_ADDR")
+            ;;
+    esac
     STRATA_API_KEY="$STRATA_API_KEY" "$STRATA_BIN" "${args[@]}"
+    strata_edge_up
 }
 
 strata_app_down() {
@@ -291,6 +328,48 @@ colibri_proxy_up() {
     [ -f "$COLIBRI_DIR/.env" ] || die "$COLIBRI_DIR/.env missing: run scripts/init-colibri-env.sh"
     say "  building/starting colibri Caddy..."
     compose "$COLIBRI_DIR" up -d --build
+}
+
+container_env_value() {
+    local name="$1" key="$2"
+    docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null \
+        | sed -n "s/^${key}=//p" | head -n 1
+}
+
+strata_upstream() {
+    local host="$STRATA_HOST_ADDR"
+    case "$host" in
+        *:*) host="[$host]" ;;
+    esac
+    printf '%s:%s' "$host" "$STRATA_PORT"
+}
+
+# Strata has no Caddy of its own: the public /strata/v1 lane is in the colibri
+# Caddy container. Bring up only that proxy, never a colibri app. An unsloth
+# proxy must move aside because both Caddys own :80/:443.
+strata_edge_up() {
+    [ "$STRATA_AUTO_EDGE" = 1 ] || return 0
+    local upstream current wait_for_app
+    upstream="$(strata_upstream)"
+    if container_running colibri-caddy; then
+        current="$(container_env_value colibri-caddy STRATA_UPSTREAM)"
+        if [ "$current" = "$upstream" ]; then
+            say "  colibri Caddy already up (/strata/v1 + /strata/ui/ -> ${upstream})"
+            return 0
+        fi
+        wait_for_app="$(container_env_value colibri-caddy WAIT_FOR_APP)"
+        say "  reconciling colibri Caddy upstream (${current:-unknown} -> ${upstream})..."
+        # Compose recreates the container only because STRATA_UPSTREAM
+        # changed; keep any WAIT_FOR_APP setting it already had.
+        WAIT_FOR_APP="${wait_for_app:-1}" STRATA_UPSTREAM="$upstream" colibri_proxy_up
+        return 0
+    fi
+    say "  starting colibri Caddy for /strata/v1 and /strata/ui/..."
+    unsloth_proxy_down
+    wait_ports_free || die "ports 80/443 still busy; cannot start the public edge"
+    # The edge is useful with only Strata running: do not wait for the
+    # colibri UI, and proxy to the Strata address actually in use.
+    WAIT_FOR_APP=0 STRATA_UPSTREAM="$upstream" colibri_proxy_up
 }
 
 colibri_proxy_down() {
@@ -357,6 +436,14 @@ status() {
     docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null \
         | grep -E '^(colibri-caddy|caddy-proxy)[[:space:]]' \
         | sed 's/^/    /' || say "    (none)"
+    say "  edge:"
+    if container_running colibri-caddy; then
+        say "    caddy (colibri)  up    :80/:443 -> /strata/v1 + /strata/ui/"
+    elif container_running caddy-proxy; then
+        say "    caddy (unsloth)  up    :80/:443"
+    else
+        say "    caddy            down  (start with: ./run.sh up strata)"
+    fi
     say "  :80/:443 owners:"
     ss -ltnp 2>/dev/null | grep -E ':(80|443)[[:space:]]' | sed 's/^/    /' \
         || say "    (free)"
@@ -381,7 +468,7 @@ status() {
         local strata_public=""
         local strata_host
         strata_host="$(colibri_public_host || true)"
-        [ -n "$strata_host" ] && strata_public=" (https://${strata_host}/strata/v1)"
+        [ -n "$strata_host" ] && strata_public=" (https://${strata_host}/strata/v1, UI /strata/ui/)"
         say "    strata api       up    http://${STRATA_HOST_ADDR}:${STRATA_PORT}${strata_public}"
     else
         say "    strata api       down"
@@ -438,6 +525,8 @@ while [ $# -gt 0 ]; do
         --no-app)        NO_APP=1 ;;
         --update)        AUTO_UPDATE_CLI=1 ;;
         --no-update)     AUTO_UPDATE_CLI=0 ;;
+        --edge)          EDGE_CLI=1 ;;
+        --no-edge)       EDGE_CLI=0 ;;
         --check)         CHECK_ONLY=1 ;;
         -h|--help)       usage; exit 0 ;;
         colibri|unsloth|all|strata) stack="$1" ;;

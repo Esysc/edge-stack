@@ -22,3 +22,5 @@
 # STRATA_AUTO_UPDATE=1        # 0 disables the signed-feed check on `up strata`
 # STRATA_UPDATE_WAIT=300      # seconds to wait for a loaded model to stop
 # STRATA_UPDATE_FEED=         # optional URL/folder override for the signed feed
+# STRATA_AUTO_EDGE=1          # 0 leaves the colibri Caddy proxy untouched on `up strata`
+# STRATA_TUNE=                # unset uses the preset's tune setting; quick/skip/thorough override
