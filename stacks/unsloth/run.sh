@@ -23,17 +23,49 @@ STUDIO_PORT="${STUDIO_PORT:-8000}"
 # imports PyTorch/Unsloth/Transformers, so this can take a few minutes.
 STUDIO_READY_TIMEOUT="${STUDIO_READY_TIMEOUT:-120}"
 
+# Run the official installer on every start so upgrades are picked up. Set
+# UNSLOTH_AUTO_UPDATE=0 in .env to manage the CLI yourself instead.
+UNSLOTH_INSTALLER_URL="${UNSLOTH_INSTALLER_URL:-https://unsloth.ai/install.sh}"
+UNSLOTH_AUTO_UPDATE="${UNSLOTH_AUTO_UPDATE:-1}"
+UNSLOTH_TORCH_UPGRADE="${UNSLOTH_TORCH_UPGRADE:-1}"
+
 # --- Helpers ---
 
 ensure_unsloth_installed() {
-    if command -v unsloth &>/dev/null; then
-        return 0
+    if [[ "$UNSLOTH_AUTO_UPDATE" != 1 ]]; then
+        if command -v unsloth &>/dev/null; then
+            return 0
+        fi
+        echo "    ERROR: Unsloth CLI not found and UNSLOTH_AUTO_UPDATE=$UNSLOTH_AUTO_UPDATE. Install it manually:"
+        echo "           curl -fsSL $UNSLOTH_INSTALLER_URL -o /tmp/unsloth-install.sh"
+        echo "           less /tmp/unsloth-install.sh   # review, then run: UNSLOTH_SKIP_AUTOSTART=1 sh /tmp/unsloth-install.sh"
+        return 1
     fi
-    echo "    ERROR: Unsloth CLI not found. Install it manually (review the installer before running):"
-    echo "           curl -fsSL https://unsloth.ai/install.sh -o /tmp/unsloth-install.sh"
-    echo "           less /tmp/unsloth-install.sh   # review, then run: UNSLOTH_SKIP_AUTOSTART=1 sh /tmp/unsloth-install.sh"
-    echo "    This script does not run remote installers automatically."
-    return 1
+
+    local installer
+    installer="$(mktemp "${TMPDIR:-/tmp}/unsloth-install.XXXXXX")"
+    if ! curl -fsSL "$UNSLOTH_INSTALLER_URL" -o "$installer" || [[ ! -s "$installer" ]]; then
+        echo "    ERROR: could not download the Unsloth installer from $UNSLOTH_INSTALLER_URL"
+        rm -f "$installer"
+        return 1
+    fi
+
+    if command -v unsloth &>/dev/null; then
+        echo "    Unsloth CLI found. Running installer to check for upgrades..."
+    else
+        echo "    Unsloth CLI not found. Installing..."
+    fi
+    if ! UNSLOTH_SKIP_AUTOSTART=1 UNSLOTH_TORCH_UPGRADE="$UNSLOTH_TORCH_UPGRADE" sh "$installer"; then
+        echo "    ERROR: Unsloth installer failed; the downloaded script is at $installer"
+        return 1
+    fi
+    rm -f "$installer"
+
+    if ! command -v unsloth &>/dev/null; then
+        echo "    ERROR: Unsloth CLI still not found after the installer ran."
+        return 1
+    fi
+    echo "    Unsloth installer finished; CLI is available."
 }
 
 is_studio_running() {

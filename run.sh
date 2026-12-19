@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# One entry point for the mutually-exclusive public edges on this host:
+# One entry point for the local AI stacks on this host (public edges are
+# mutually exclusive; Strata is a loopback-only backend):
 #
 #   colibri  -> stacks/colibri (dedicated Caddy: MFA UI + Bearer API)
 #   unsloth  -> stacks/unsloth (Caddy portal + Studio, started by its own run.sh)
+#   strata   -> local OpenAI-compatible inference API (no Caddy of its own)
 #
-# Both stacks bind :80/:443 (network_mode: host), and unsloth Studio and the
-# colibri gateway both want :8000, so only one stack runs at a time. `up`
-# stops the other stack first, then starts the chosen one.
+# colibri and unsloth both bind :80/:443 (network_mode: host), and unsloth Studio
+# and the colibri gateway both want :8000, so only one public stack runs at a
+# time. `up` stops the other one first. Strata is proxied through colibri at
+# /strata/v1 and never binds a public port.
 #
 # Usage:
 #   ./run.sh                       interactive: choose the stack to expose
 #   ./run.sh up [colibri|unsloth]  switch to that stack (stops the other)
-#   ./run.sh up strata             start the Strata local-inference server
+#   ./run.sh up strata             start Strata (checks signed updates first)
 #   ./run.sh down [colibri|unsloth|strata|all]
+#   ./run.sh update strata         check/apply Strata updates in place
+#   ./run.sh update strata --check  only report what would change
 #   ./run.sh status
 #   ./run.sh logs [colibri|unsloth|strata]
 #
@@ -20,11 +25,14 @@
 #   -y, --yes, --no-input         never prompt; `up` then needs a stack name
 #   --no-app                      manage only the Caddy proxy, not the app
 #                                 (colibri gateway / unsloth Studio)
+#   --update, --no-update         force/skip the Strata update check on start
+#   --check                       with `update strata`, only check the feed
 #   -h, --help
 #
 # Environment overrides (or edge.conf next to this script):
 #   COLIBRI_DIR, UNSLOTH_DIR, COLI_LAUNCHER, COLIBRI_KEY_FILE,
-#   COLIBRI_GATEWAY, COLIBRI_UI, UNSLOTH_HOST, UNSLOTH_PORT
+#   COLIBRI_GATEWAY, COLIBRI_UI, UNSLOTH_HOST, UNSLOTH_PORT,
+#   STRATA_BIN, STRATA_ENV_FILE, STRATA_AUTO_UPDATE, STRATA_UPDATE_WAIT
 
 set -euo pipefail
 
@@ -57,16 +65,20 @@ STRATA_ENV_FILE="${STRATA_ENV_FILE:-$STRATA_DIR/.env}"
 STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
 STRATA_PORT="${STRATA_PORT:-10001}"
 STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
+STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
+STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
 
 NO_APP=0
 ASSUME_YES=0
+CHECK_ONLY=0
+AUTO_UPDATE_CLI=""
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 strata_load_env() {
@@ -77,6 +89,10 @@ strata_load_env() {
     STRATA_HOST_ADDR="${STRATA_HOST_ADDR:-127.0.0.1}"
     STRATA_PORT="${STRATA_PORT:-10001}"
     STRATA_PRESET="${STRATA_PRESET:-IQ1_M 128K}"
+    STRATA_AUTO_UPDATE="${STRATA_AUTO_UPDATE:-1}"
+    STRATA_UPDATE_WAIT="${STRATA_UPDATE_WAIT:-300}"
+    # A CLI flag wins over stacks/strata/.env, whichever order the args came in.
+    [ -n "${AUTO_UPDATE_CLI:-}" ] && STRATA_AUTO_UPDATE="$AUTO_UPDATE_CLI"
     STRATA_UPSTREAM="${STRATA_UPSTREAM:-http://${STRATA_HOST_ADDR}:${STRATA_PORT}}"
 }
 
@@ -184,6 +200,42 @@ unsloth_app_down() {
     fi
 }
 
+# Strata's own updater verifies a signed feed and only switches to a new engine
+# after a test start, so it is safe to call from a non-interactive launcher.
+# --stop-model/--start-again let it briefly restart an already loaded model.
+strata_update_cmd() {
+    local mode="$1"
+    local -a args=(update)
+    [ "$mode" = check ] && args+=(--check)
+    args+=(--yes)
+    if [ "$mode" = apply ]; then
+        args+=(--stop-model --start-again --wait "$STRATA_UPDATE_WAIT")
+    fi
+    [ -n "${STRATA_UPDATE_FEED:-}" ] && args+=(--feed "$STRATA_UPDATE_FEED")
+    "$STRATA_BIN" "${args[@]}"
+}
+
+strata_update_check() {
+    [ -x "$STRATA_BIN" ] || die "strata binary not found: $STRATA_BIN"
+    say "  checking Strata updates (signed feed)..."
+    strata_update_cmd check
+}
+
+strata_update_apply() {
+    [ -x "$STRATA_BIN" ] || die "strata binary not found: $STRATA_BIN"
+    say "  checking Strata updates (signed feed)..."
+    strata_update_cmd apply
+}
+
+strata_apply_updates() {
+    [ "$STRATA_AUTO_UPDATE" = 1 ] || return 0
+    [ "$NO_APP" = 0 ] || return 0
+    if ! strata_update_apply; then
+        # A feed/network failure must not prevent starting the installed engine.
+        warn "Strata update failed; starting the installed version"
+    fi
+}
+
 strata_app_up() {
     [ "$NO_APP" = 1 ] && return 0
     [ -f "$STRATA_ENV_FILE" ] || die "strata env missing: $STRATA_ENV_FILE (copy stacks/strata/.env.example and set STRATA_API_KEY)"
@@ -195,6 +247,7 @@ strata_app_up() {
             ;;
     esac
     [ -x "$STRATA_BIN" ] || die "strata binary not found: $STRATA_BIN"
+    strata_apply_updates
     if curl -fsS -o /dev/null --max-time 2 "http://${STRATA_HOST_ADDR}:${STRATA_PORT}/health" >/dev/null 2>&1; then
         say "  strata already up (http://${STRATA_HOST_ADDR}:${STRATA_PORT})"
         return 0
@@ -369,10 +422,14 @@ while [ $# -gt 0 ]; do
     case "$1" in
         up|start|switch) cmd=up ;;
         down|stop)       cmd=down ;;
+        update)          cmd=update ;;
         status)          cmd=status ;;
         logs)            cmd=logs ;;
         -y|--yes|--no-input|--non-interactive) ASSUME_YES=1 ;;
         --no-app)        NO_APP=1 ;;
+        --update)        AUTO_UPDATE_CLI=1 ;;
+        --no-update)     AUTO_UPDATE_CLI=0 ;;
+        --check)         CHECK_ONLY=1 ;;
         -h|--help)       usage; exit 0 ;;
         colibri|unsloth|all|strata) stack="$1" ;;
         *) die "unknown argument: $1 (try --help)" ;;
@@ -401,6 +458,17 @@ case "$cmd" in
             *) stop_stack "$stack" ;;
         esac
         status
+        ;;
+    update)
+        [ -n "$stack" ] || die "update needs a stack: strata"
+        case "$stack" in
+            strata)
+                say "==> updating strata"
+                strata_load_env
+                if [ "$CHECK_ONLY" = 1 ]; then strata_update_check; else strata_update_apply; fi
+                ;;
+            *) die "updates are only supported for strata; use: $0 up $stack" ;;
+        esac
         ;;
     status)
         status

@@ -74,13 +74,21 @@ bootstrap admin when it creates the colibri `.env`.
 2. One DNS name: `COLIBRI_HOST` — the same apex unsloth already uses, e.g.
    `esysc.internet-box.ch` — pointing at this host's public IP. No subdomains
    and no second DDNS name are needed.
-3. colibri listening on **loopback** with a key:
+3. The app CLIs on this host:
+   - **colibri** must already be installed; `COLI_LAUNCHER` in `edge.conf`
+     points at it. `edge-stack` never installs or updates colibri.
+   - **unsloth** is installed/upgraded by the official installer on every
+     `./run.sh up unsloth`, so starts pick up the latest CLI. Set
+     `UNSLOTH_AUTO_UPDATE=0` in `stacks/unsloth/.env` to manage it yourself.
+   - **strata** must already be installed (`STRATA_BIN`); `up strata` checks
+     Strata's signed update feed and applies engine updates automatically.
+4. colibri listening on **loopback** with a key:
    ```bash
    ./start-here.sh --host 127.0.0.1    # from /data/repos/colibri
    ```
    The UI reads `:8790`, the gateway `:8000`. Keep `COLI_API_KEY` set
    (`~/.config/colibri/api-key` is the source used here).
-4. `firewalld`: allow 80/443 only. Remove any permanent WAN allow for
+5. `firewalld`: allow 80/443 only. Remove any permanent WAN allow for
    `8000/tcp`/`8790/tcp` — the public entry point is Caddy now.
 
 ## First setup
@@ -142,6 +150,26 @@ curl https://<COLIBRI_HOST>/strata/v1/models \
 Strata. Strata is started loopback-only (`--listen 127.0.0.1`) — do not expose
 port 10001 publicly.
 
+### Automatic updates
+
+`./run.sh up strata` checks Strata's **signed update feed** before starting. If
+a newer engine is offered, Strata downloads it, test-starts it, and switches
+only after that test succeeds; a model that is already loaded is stopped and
+started again with the same settings. A feed failure only warns — the installed
+engine still starts.
+
+```bash
+./run.sh update strata --check   # report what the feed would change (read-only)
+./run.sh update strata           # check and apply now (a loaded model restarts)
+./run.sh up strata --no-update   # start the installed version once
+```
+
+Set `STRATA_AUTO_UPDATE=0` in `stacks/strata/.env` to disable the check on
+every start. `STRATA_UPDATE_WAIT` (default `300`) bounds how long Strata waits
+for a serving model to stop; `STRATA_UPDATE_FEED` can override the feed URL or
+folder. Unlike unsloth, there is no remote shell installer involved — the
+update is Strata's own verified engine switch.
+
 ## The switch
 
 ```bash
@@ -152,6 +180,8 @@ port 10001 publicly.
 ./run.sh down colibri        # stop only this stack's proxy + app
 ./run.sh down strata
 ./run.sh down all
+./run.sh update strata       # check/apply Strata updates in place
+./run.sh update strata --check
 ./run.sh status
 ./run.sh logs colibri
 ./run.sh logs strata
@@ -167,7 +197,8 @@ EDGE_STACK=colibri ./run.sh up --yes
 ```
 
 `--no-app` manages only the Caddy proxy and leaves the colibri gateway /
-Unsloth Studio alone.
+Unsloth Studio alone. `--update` / `--no-update` force or skip Strata's
+update check for one invocation (the default is set by `STRATA_AUTO_UPDATE`).
 
 ## Clients
 
