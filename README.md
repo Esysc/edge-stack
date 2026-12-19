@@ -124,9 +124,11 @@ colibri is up the host serves colibri, when unsloth is up it serves Studio.
 
 ## Strata (local inference API)
 
-Strata is a local OpenAI-compatible server (managed separately from the Caddy
-stacks). It is exposed on the same host at `/strata/v1` through the colibri
-Caddy (Bearer required; Strata validates its own key).
+Strata is a local OpenAI-compatible server. `./run.sh up strata` starts it
+bound to loopback with the pinned key and also brings up the **colibri Caddy
+proxy only** (no colibri gateway/UI), so the public `/strata/v1` lane works
+without a second command. Bearer is required; Strata validates its own key.
+Caddy is the only process on `:80`/`:443`.
 
 ```bash
 cd /data/repos/edge-stack
@@ -134,8 +136,7 @@ cp stacks/strata/.env.example stacks/strata/.env
 # edit stacks/strata/.env: set STRATA_API_KEY (keep secret), preset/port as needed
 chmod 600 stacks/strata/.env
 
-./run.sh up colibri --yes    # public edge (serves /strata/v1)
-./run.sh up strata --yes     # starts strata bound to 127.0.0.1:10001 with the pinned key
+./run.sh up strata --yes     # starts Strata + colibri Caddy (proxy only)
 ./run.sh status
 ```
 
@@ -146,12 +147,15 @@ curl https://<COLIBRI_HOST>/strata/v1/models \
   -H "Authorization: Bearer $STRATA_API_KEY"
 ```
 
-`./run.sh down strata` stops it; `./run.sh down all` stops the Caddy stacks and
-Strata. Strata is started in its `local` access mode on loopback — do not
-expose port 10001 publicly. A non-loopback `STRATA_HOST_ADDR` is passed as
-Strata's `address` access mode with an explicit `--listen`. The launcher uses
-`--tune skip` (configurable with `STRATA_TUNE`) so a saved preset loads without
-re-running Strata's hours-long tuning sweep.
+`./run.sh down strata` stops Strata but leaves Caddy running (it can still serve
+the colibri/unsloth UI lanes); `./run.sh down all` stops everything. To stop
+only the public proxy, use `./run.sh down colibri --no-app`. Set
+`STRATA_AUTO_EDGE=0` in `stacks/strata/.env` (or pass `--no-edge` once) if you
+want `up strata` to leave Caddy alone. Strata is started in its `local` access
+mode on loopback — do not expose port 10001 publicly. A non-loopback
+`STRATA_HOST_ADDR` is passed as Strata's `address` access mode with an explicit
+`--listen`. The launcher uses `--tune skip` (configurable with `STRATA_TUNE`) so
+a saved preset loads without re-running Strata's hours-long tuning sweep.
 
 ### Automatic updates
 
@@ -179,7 +183,7 @@ update is Strata's own verified engine switch.
 ./run.sh                     # interactive: 1) colibri, 2) unsloth, 3) strata, q) quit
 ./run.sh up colibri          # switch (stops unsloth first)
 ./run.sh up unsloth          # switch back (stops colibri)
-./run.sh up strata           # start Strata local backend (no Caddy switch)
+./run.sh up strata           # start Strata + public Caddy edge (no colibri app)
 ./run.sh down colibri        # stop only this stack's proxy + app
 ./run.sh down strata
 ./run.sh down all
@@ -200,8 +204,10 @@ EDGE_STACK=colibri ./run.sh up --yes
 ```
 
 `--no-app` manages only the Caddy proxy and leaves the colibri gateway /
-Unsloth Studio alone. `--update` / `--no-update` force or skip Strata's
-update check for one invocation (the default is set by `STRATA_AUTO_UPDATE`).
+Unsloth Studio alone. `--edge` / `--no-edge` force or skip the Caddy proxy that
+`up strata` normally starts (default: `STRATA_AUTO_EDGE=1`). `--update` /
+`--no-update` force or skip Strata's update check for one invocation (the
+default is set by `STRATA_AUTO_UPDATE`).
 
 ## Clients
 

@@ -7,6 +7,11 @@ services:
     network_mode: host
     env_file:
       - .env
+    # Shell values win over .env, so `up strata` can start the edge without
+    # waiting for colibri and point it at the Strata listener in use.
+    environment:
+      WAIT_FOR_APP: ${WAIT_FOR_APP:-1}
+      STRATA_UPSTREAM: ${STRATA_UPSTREAM:-127.0.0.1:10001}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
