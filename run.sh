@@ -330,29 +330,46 @@ colibri_proxy_up() {
     compose "$COLIBRI_DIR" up -d --build
 }
 
+container_env_value() {
+    local name="$1" key="$2"
+    docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null \
+        | sed -n "s/^${key}=//p" | head -n 1
+}
+
+strata_upstream() {
+    local host="$STRATA_HOST_ADDR"
+    case "$host" in
+        *:*) host="[$host]" ;;
+    esac
+    printf '%s:%s' "$host" "$STRATA_PORT"
+}
+
 # Strata has no Caddy of its own: the public /strata/v1 lane is in the colibri
 # Caddy container. Bring up only that proxy, never a colibri app. An unsloth
 # proxy must move aside because both Caddys own :80/:443.
 strata_edge_up() {
     [ "$STRATA_AUTO_EDGE" = 1 ] || return 0
+    local upstream current wait_for_app
+    upstream="$(strata_upstream)"
     if container_running colibri-caddy; then
-        say "  colibri Caddy already up (/strata/v1 + /strata/ui/)"
+        current="$(container_env_value colibri-caddy STRATA_UPSTREAM)"
+        if [ "$current" = "$upstream" ]; then
+            say "  colibri Caddy already up (/strata/v1 + /strata/ui/ -> ${upstream})"
+            return 0
+        fi
+        wait_for_app="$(container_env_value colibri-caddy WAIT_FOR_APP)"
+        say "  reconciling colibri Caddy upstream (${current:-unknown} -> ${upstream})..."
+        # Compose recreates the container only because STRATA_UPSTREAM
+        # changed; keep any WAIT_FOR_APP setting it already had.
+        WAIT_FOR_APP="${wait_for_app:-1}" STRATA_UPSTREAM="$upstream" colibri_proxy_up
         return 0
     fi
     say "  starting colibri Caddy for /strata/v1 and /strata/ui/..."
     unsloth_proxy_down
     wait_ports_free || die "ports 80/443 still busy; cannot start the public edge"
-    local host="$STRATA_HOST_ADDR"
-    case "$host" in
-        *:*) host="[$host]" ;;
-    esac
-    (
-        # The edge is useful with only Strata running: do not wait for the
-        # colibri UI, and proxy to the Strata address actually in use.
-        export WAIT_FOR_APP=0
-        export STRATA_UPSTREAM="${host}:${STRATA_PORT}"
-        colibri_proxy_up
-    )
+    # The edge is useful with only Strata running: do not wait for the
+    # colibri UI, and proxy to the Strata address actually in use.
+    WAIT_FOR_APP=0 STRATA_UPSTREAM="$upstream" colibri_proxy_up
 }
 
 colibri_proxy_down() {
