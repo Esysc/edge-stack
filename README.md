@@ -18,19 +18,35 @@ stack stops the others; `up bmoe` also stops a running Strata so only one model
 backend holds memory.
 
 ```
-                         :80/:443
-                            |
-                  +---------+----------+
-                  |  one Caddy at a   |
-                  |  time (host net)  |
-                  +----+----------+---+
-                       |          |
-          colibri stack          stacks/unsloth
-          (MFA portal +          (portal + Studio)
-           Bearer API)
-                |
-       127.0.0.1:8790  UI  ──> 127.0.0.1:8000 gateway
+                     :80/:443 (only one public edge at a time)
+                               |
+              +----------------+----------------+
+              |                |                |
+        colibri Caddy     unsloth Caddy     bmoe-caddy
+        / UI + /v1 API    / Studio          / UI, /api, /v1
+        /strata/v1,ui
+              |                |                |
+        colibri :8790      Studio :8000     bmoe-server :8766
+        gateway :8000
+        strata  :10001
+
+        All app backends bind loopback; Caddy is the only public listener.
 ```
+
+## Stack comparison
+
+| | `colibri` | `unsloth` | `strata` | `bmoe` |
+|---|---|---|---|---|
+| **Role** | Chat UI + local gateway | Unsloth Studio | Local inference API | BigMoeOnEdge MoE inference server + web UI |
+| **Public UI** | `/` (MFA portal) | `/` (its Caddy portal) | `/strata/ui/` (shared MFA portal) | `/` (MFA portal) |
+| **Public API** | `/v1` — OpenAI + Anthropic | Studio routes (`/api`, `/v1`, `/openai`, `/chat/completions` as configured) | `/strata/v1` — OpenAI-compatible | `/v1` — OpenAI + Anthropic; `/api` — UI backend |
+| **UI auth** | Password + TOTP (caddy-security), trusted LAN bypass | Its Caddy portal | Password + TOTP via shared colibri portal, LAN bypass | Password + TOTP via shared `bmoe-caddy` portal, LAN bypass |
+| **API auth** | Bearer `COLI_API_KEY` (validated by gateway) | Caddy portal policy | Bearer `STRATA_API_KEY` (validated by Strata; Caddy requires a Bearer) | Bearer or `X-Api-Key` `BMOE_API_KEY` (validated by BMOE) |
+| **Edge container** | `colibri-caddy` | `caddy-proxy` | Reuses `colibri-caddy` proxy only | `bmoe-caddy` |
+| **Loopback backend** | UI `127.0.0.1:8790`, gateway `127.0.0.1:8000` | Studio `127.0.0.1:8000` | Strata `127.0.0.1:10001` | `bmoe-server` `127.0.0.1:8766` |
+| **Config / data** | `stacks/colibri/.env`; models `/data/colibri-models` | `stacks/unsloth/.env`; imported stack dir | `stacks/strata/.env`; models under `/data/strata` | `stacks/bmoe/.env`; `BMOE_DATA_DIR=/data/bmoe` |
+| **Updates** | Manual / external CLI | Official installer on `up unsloth` | Signed Strata feed on `up strata`; `update strata` | Official signed release installer on `up bmoe`; `update bmoe` |
+| **Switching** | Stops unsloth + bmoe on `up colibri` | Stops colibri + bmoe on `up unsloth` | Uses colibri Caddy; `up strata` stops unsloth/bmoe edges; stopped by `up bmoe` | `up bmoe` stops colibri/unsloth/strata; starting others stops `bmoe-caddy` |
 
 ## Layout
 
@@ -109,7 +125,7 @@ bootstrap admin when it creates the colibri `.env`.
 ```bash
 cd /data/repos/edge-stack
 ./scripts/init-colibri-env.sh          # public host, admin password, JWT secret
-./run.sh up colibri --yes              # stops unsloth if running, builds + starts Caddy
+./run.sh up colibri --yes              # stops the other stacks, builds + starts Caddy
 ./run.sh status
 ```
 
@@ -168,9 +184,10 @@ colibri UI (trusted LANs bypass it). Enter `STRATA_API_KEY` in the page's
 `/metrics`, settings and the chat API through the same prefixed paths. The
 standalone `/api-monitor` page is not part of this route; use the Monitor tab.
 
-`./run.sh down strata` stops Strata but leaves Caddy running (it can still serve
-the colibri/unsloth UI lanes); `./run.sh down all` stops everything. To stop
-only the public proxy, use `./run.sh down colibri --no-app`. Set
+`./run.sh down strata` stops Strata but leaves the colibri Caddy running (it
+still serves the colibri and `/strata/*` lanes when their app is up); `./run.sh
+down all` stops everything. To stop only the public proxy, use
+`./run.sh down colibri --no-app`. Set
 `STRATA_AUTO_EDGE=0` in `stacks/strata/.env` (or pass `--no-edge` once) if you
 want `up strata` to leave Caddy alone. Strata is started in its `local` access
 mode on loopback — do not expose port 10001 publicly. A non-loopback
@@ -239,10 +256,51 @@ reports installed vs latest, and `./run.sh update bmoe` applies the official
 installer. Model downloads, CUDA/ROCm backend packs and settings live in
 `BMOE_DATA_DIR` (`/data/bmoe`), not in this repo.
 
+The API key is random, stored in `stacks/bmoe/.env`, and written mode-600 to
+`/data/bmoe/api-key` for the server (`--api-key-file`). Retrieve it locally and
+smoke-test:
+
 ```bash
+cat /data/bmoe/api-key
 curl https://<COLIBRI_HOST>/v1/models \
-  -H "Authorization: Bearer $BMOE_API_KEY"
+  -H "Authorization: Bearer $(cat /data/bmoe/api-key)"
 ```
+
+### Models, context and GPU
+
+- **Models** live in `/data/bmoe/models` by default; download or pick them on
+  the BMOE **Models** page. Use `BMOE_MODEL=/path/model.gguf` to force one at
+  launch, or `BMOE_EXTRA_ARGS="--scan-dir /path/to/models"` to list existing
+  folders in place (`/data/strata/models`, `/data/colibri-models`, the Hugging
+  Face cache, etc. can be added this way).
+- **Context** is set with `BMOE_CONTEXT` (passed as `-c` to `bmoe-server`).
+  The upstream server default is only 16384 tokens, which is too small for
+  agents. The example uses 32768; set it to what the loaded model supports
+  (for example `262144` for Qwen3.8-Flash-Next; verify with `/api/info` →
+  `model.n_ctx`). Changing it in `stacks/bmoe/.env` requires restarting BMOE
+  (`./run.sh down bmoe && ./run.sh up bmoe --yes`). In the UI, open **Settings
+  → Engine → Generation → Context** (or go directly to
+  `https://<COLIBRI_HOST>/#/settings/ctx-size`), choose **Custom** for values
+  above 131072, then click **Reload** to reload the model. A larger context
+  reserves more RAM (KV/indexer cache) and shrinks the expert cache, so decode
+  can slow down.
+- **GPU**: Linux CLI archives ship Vulkan, which works with NVIDIA out of the
+  box (Settings → **Graphics and updates** shows Vulkan/CPU in use). The
+  optional NVIDIA CUDA pack (~1 GB) is installed from that same page; BMOE
+  still keeps streamed experts on the CPU because the model is much larger
+  than VRAM.
+
+### Clients
+
+`clients/opencode.jsonc` includes a `bmoe` provider (`bmoe/local`) using the
+public `https://YOUR-HOST/v1` endpoint and `BMOE_API_KEY`. For same-host
+OpenCode/OpenChamber, `http://127.0.0.1:8766/v1` with
+`"apiKey": "{file:/data/bmoe/api-key}"` works without Caddy/MFA. OpenChamber
+runs its own managed OpenCode server; it reads the global
+`~/.config/opencode/opencode.json` live. Old, large sessions can spend minutes
+prefilling tens of thousands of tokens on a large streaming model — start a
+new conversation (or check `GET /slots` on BMOE) if the first response seems
+stuck.
 
 Smoke-test path/security notes:
 
@@ -316,8 +374,10 @@ always `https://YOUR-HOST/v1` — the same host as the UI, just the `/v1` path.
 
 Vendor agents run in Node (extension host), not a browser, so the Bearer API
 has no CORS involvement. The same `/v1` URL works when BigMoeOnEdge is up:
-use `BMOE_API_KEY` and the model id reported by `https://YOUR-HOST/v1/models`
-(Anthropic-style `X-Api-Key` clients work too).
+use `BMOE_API_KEY` (or `{file:/data/bmoe/api-key}` in OpenCode) and the model id
+reported by `https://YOUR-HOST/v1/models`; BMOE answers with its loaded model
+regardless of the requested model name, so `bmoe/local` is the static OpenCode
+model id (Anthropic-style `X-Api-Key` clients work too).
 
 ## Security model
 
@@ -360,18 +420,23 @@ cd stacks/colibri && ./run.sh validate      # caddy validate inside the image
 # rotate the API key: regenerate, restart colibri, update agent configs
 openssl rand -hex 32 > ~/.config/colibri/api-key
 cd /data/repos/colibri && ./c/coli stop && ./start-here.sh --host 127.0.0.1
-# reset the shared portal identity (users + enrolled MFA for both stacks)
+# reset the shared portal identity (users + enrolled MFA for all Caddy stacks)
 ./run.sh down all
 sudo rm -rf shared/caddy_users
 ./run.sh up colibri --yes      # bootstraps from stacks/colibri/.env
 ```
 
 `stacks/colibri/systemd/colibri-caddy.service` is provided if you want the
-Caddy stack to survive reboots; do not enable it together with the unsloth
-Caddy unit. BMOE's data/models/backend packs/logs live under
+Caddy stack to survive reboots; do not enable it together with another public
+stack's Caddy unit. BMOE's data/models/backend packs/logs live under
 `BMOE_DATA_DIR` (`/data/bmoe`), not `stacks/bmoe`; back up that folder if you
 want to keep downloaded models and settings. `stacks/bmoe/.env` is gitignored
 like the other stack env files.
+
+To rotate the BMOE key, edit `BMOE_API_KEY` in `stacks/bmoe/.env` and restart
+BMOE; `run.sh` rewrites `/data/bmoe/api-key` on start. Existing OpenCode
+browsers/sessions using the public endpoint need the new key; file-based
+`{file:/data/bmoe/api-key}` clients pick it up automatically.
 
 ## Troubleshooting
 
@@ -388,3 +453,6 @@ like the other stack env files.
 | BMOE UI/API 403 `cross-origin request refused` | missing `--allow-origin` for the public host (run via `./run.sh up bmoe`) or `Host` not rewritten in `stacks/bmoe/Caddyfile` |
 | BMOE UI 502 / `/health` 503 | BMOE backend is down or still probing/loading; check `./run.sh logs bmoe` and `./run.sh status` |
 | BMOE `/v1` 401 | missing/wrong `BMOE_API_KEY` in `Authorization: Bearer` / `X-Api-Key` |
+| BMOE `context_full`, or OpenCode says the conversation is longer than `Context` | loaded context is too small (default 16384). Raise `BMOE_CONTEXT` and restart, or Settings → Engine → Generation → Context → Custom → Reload model; verify `model.n_ctx` from `/api/info` |
+| OpenCode/OpenChamber appears stuck after switching to BMOE | usually a huge accumulated prompt prefilling on a streaming model; check `curl -H "Authorization: Bearer $(cat /data/bmoe/api-key)" http://127.0.0.1:8766/slots` for `n_prompt_tokens` vs `n_prompt_tokens_processed`, then start a new conversation or interrupt the session |
+| BMOE UI key prompt on every browser | expected: the UI stores `BMOE_API_KEY` per browser; paste `cat /data/bmoe/api-key` |
