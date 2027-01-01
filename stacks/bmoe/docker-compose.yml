@@ -1,0 +1,28 @@
+services:
+  caddy:
+    # Reuse the colibri Caddy image/entrypoint (greenpau/caddy-security);
+    # this stack mounts its own Caddyfile so BigMoeOnEdge owns the default
+    # root paths (/ UI, /v1 API, /api UI backend) while it is active.
+    build:
+      context: ../colibri
+      dockerfile: Dockerfile
+    image: colibri-caddy:local
+    container_name: bmoe-caddy
+    restart: unless-stopped
+    network_mode: host
+    # Shared portal identity: same apex, users.json and JWT secret as colibri.
+    env_file:
+      - ../colibri/.env
+    environment:
+      WAIT_FOR_APP: ${WAIT_FOR_APP:-0}
+      BMOE_UPSTREAM: ${BMOE_UPSTREAM:-127.0.0.1:8766}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - bmoe_caddy_data:/data
+      - bmoe_caddy_config:/config
+      - ../../shared/caddy_users:/var/lib/caddy
+    stop_grace_period: 10s
+
+volumes:
+  bmoe_caddy_data:
+  bmoe_caddy_config:

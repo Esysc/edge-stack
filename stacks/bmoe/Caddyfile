@@ -1,0 +1,185 @@
+# BigMoeOnEdge edge (default BMOE paths, no prefix):
+#
+#   https://{$COLIBRI_HOST}/              -> MFA portal -> BMOE web UI
+#   https://{$COLIBRI_HOST}/api/...       -> Bearer / X-Api-Key -> BMOE UI API
+#   https://{$COLIBRI_HOST}/v1/...        -> Bearer / X-Api-Key -> BMOE OpenAI+Anthropic API
+#
+# Only one Caddy runs on :80/:443 at a time: `up bmoe` stops colibri,
+# unsloth, strata and their proxies before starting this one. The shared
+# caddy_users store and JWT_SECRET keep the same login/TOTP enrolment.
+{
+	admin off
+	order authenticate first
+	order authorize before reverse_proxy
+
+	security {
+		local identity store localdb {
+			realm local
+			path /var/lib/caddy/users.json
+		}
+
+		messaging email provider localhost-smtp-server {
+			address {$SMTP_HOST}:{$SMTP_PORT}
+			protocol smtp
+			passwordless
+			sender {$SMTP_FROM} "BigMoeOnEdge"
+		}
+
+		authentication portal edge-portal {
+			crypto default token lifetime 90000
+			crypto key sign-verify {env.JWT_SECRET}
+
+			enable identity store localdb
+
+			cookie domain {$COLIBRI_HOST}
+
+			ui {
+				links {
+					"BigMoeOnEdge" https://{$COLIBRI_HOST}/ target_blank
+				}
+			}
+
+			transform user {
+				match origin local
+				action add role authp/user
+				require mfa
+				ui link "My Identity" /auth/whoami
+			}
+		}
+
+		authorization policy edge-policy {
+			set auth url /auth
+			crypto key verify {env.JWT_SECRET}
+			allow roles authp/admin authp/user
+		}
+	}
+}
+
+(lan_ranges) {
+	remote_ip 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12 127.0.0.0/8 ::1 fc00::/7
+}
+
+# BMOE's own host/origin checks expect a loopback Host. Rewrite Host (and,
+# for the UI lane, Origin) to the loopback upstream; BMOE also runs with
+# --allow-origin https://<host> + http://<host> for browser writes.
+(bmoe_ui) {
+	reverse_proxy {$BMOE_UPSTREAM} {
+		header_up Host {$BMOE_UPSTREAM}
+		header_up Origin http://{$BMOE_UPSTREAM}
+		flush_interval -1
+		transport http {
+			response_header_timeout 600s
+		}
+	}
+}
+
+# API lane for agents: keep the caller's Authorization/X-Api-Key so BMOE
+# validates its own key. Host is still made loopback for BMOE's host guard.
+(bmoe_api) {
+	reverse_proxy {$BMOE_UPSTREAM} {
+		header_up Host {$BMOE_UPSTREAM}
+		flush_interval -1
+		transport http {
+			response_header_timeout 600s
+		}
+	}
+}
+
+{$COLIBRI_HOST} {
+	@bmoe_api_bearer {
+		path /v1 /v1/* /api /api/*
+		header Authorization "Bearer *"
+	}
+	@bmoe_api_xkey {
+		path /v1 /v1/* /api /api/*
+		header X-Api-Key *
+	}
+	@bmoe_api_path {
+		path /v1 /v1/* /api /api/*
+	}
+	@trusted_lan {
+		import lan_ranges
+	}
+	@untrusted {
+		not {
+			import lan_ranges
+		}
+	}
+
+	route /auth* {
+		authenticate with edge-portal
+	}
+
+	# API lane: /api/* (UI backend) and /v1/* (agents) need BMOE's key. It
+	# bypasses the portal so caddy-security never sees/replaces BMOE's bearer;
+	# BMOE enforces the key value. Keyless calls get 401.
+	route @bmoe_api_bearer {
+		import bmoe_api
+	}
+	route @bmoe_api_xkey {
+		import bmoe_api
+	}
+	route @bmoe_api_path {
+		respond "Bearer token required" 401
+	}
+
+	# Web UI static files: trusted LAN skips the portal, WAN needs MFA. The
+	# page asks for BMOE_API_KEY on its first /api call and keeps it in-browser.
+	route @trusted_lan {
+		import bmoe_ui
+	}
+	route @untrusted {
+		authorize with edge-policy
+		import bmoe_ui
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+http://{$COLIBRI_HOST} {
+	@bmoe_api_bearer {
+		path /v1 /v1/* /api /api/*
+		header Authorization "Bearer *"
+	}
+	@bmoe_api_xkey {
+		path /v1 /v1/* /api /api/*
+		header X-Api-Key *
+	}
+	@bmoe_api_path {
+		path /v1 /v1/* /api /api/*
+	}
+	@trusted_lan {
+		import lan_ranges
+	}
+	@wan {
+		not {
+			import lan_ranges
+		}
+	}
+
+	# Plain HTTP is a LAN convenience only; the internet is redirected first,
+	# so /v1 is never served unencrypted from outside.
+	route @wan {
+		redir https://{$COLIBRI_HOST}{uri}
+	}
+
+	route @bmoe_api_bearer {
+		import bmoe_api
+	}
+	route @bmoe_api_xkey {
+		import bmoe_api
+	}
+	route @bmoe_api_path {
+		respond "Bearer token required" 401
+	}
+
+	route @trusted_lan {
+		import bmoe_ui
+	}
+}
