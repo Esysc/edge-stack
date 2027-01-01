@@ -24,3 +24,13 @@
 # STRATA_UPDATE_FEED=         # optional URL/folder override for the signed feed
 # STRATA_AUTO_EDGE=1          # 0 leaves the colibri Caddy proxy untouched on `up strata`
 # STRATA_TUNE=                # unset uses the preset's tune setting; quick/skip/thorough override
+
+# BigMoeOnEdge (local MoE inference server, default / UI + /v1 API paths)
+# BMOE_BIN=/home/andreacristalli/.local/bin/bmoe-server
+# BMOE_ENV_FILE=/data/repos/edge-stack/stacks/bmoe/.env
+# BMOE_DATA_DIR=/data/bmoe    # NVMe SSD on /data (experts stream from flash)
+# BMOE_HOST_ADDR=127.0.0.1
+# BMOE_PORT=8766
+# BMOE_AUTO_UPDATE=1          # check the signed release feed on `up bmoe`
+# BMOE_INSTALLER_URL=         # optional override for install.sh
+# BMOE_FEED_URL=              # optional override for feed.json (check/version)

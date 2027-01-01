@@ -7,12 +7,15 @@ One repo, one `run.sh`, for the local AI stacks on this host:
 | `colibri` | chat UI + OpenAI/Anthropic API (`/v1`) | UI: password + TOTP (caddy-security) · API: Bearer `COLI_API_KEY` |
 | `unsloth` | Unsloth Studio | its Caddy portal (imported from `unsloth-stack`) |
 | `strata` | local OpenAI-compatible inference API (`/strata/v1`) | Bearer `STRATA_API_KEY` (enforced by Strata; Caddy requires a Bearer on `/strata/v1`) |
+| `bmoe` | BigMoeOnEdge MoE server: UI at `/`, OpenAI/Anthropic API at `/v1` | UI: password + TOTP · API: Bearer / `X-Api-Key` `BMOE_API_KEY` |
 
-`colibri` and `unsloth` are mutually exclusive public edges (both Caddy stacks
-use `network_mode: host` on `:80/:443`, and both apps want `:8000`). `strata`
-is a local backend process (default `127.0.0.1:10001`) managed by `run.sh` and
-proxied through the active colibri Caddy at `https://<COLIBRI_HOST>/strata/v1`
-(no extra Caddy/ports).
+`colibri`, `unsloth` and `bmoe` are mutually exclusive public edges (all Caddy
+stacks use `network_mode: host` on `:80/:443`, and colibri/unsloth want `:8000`).
+`strata` is a local backend process (default `127.0.0.1:10001`) managed by
+`run.sh` and proxied through the active colibri Caddy at
+`https://<COLIBRI_HOST>/strata/v1` (no extra Caddy/ports). Starting any public
+stack stops the others; `up bmoe` also stops a running Strata so only one model
+backend holds memory.
 
 ```
                          :80/:443
@@ -33,7 +36,7 @@ proxied through the active colibri Caddy at `https://<COLIBRI_HOST>/strata/v1`
 
 ```
 edge-stack/
-├── run.sh                    # the switch: colibri <-> unsloth, interactive or --yes
+├── run.sh                    # the switch: colibri/unsloth/strata/bmoe, interactive or --yes
 ├── edge.conf.example         # optional path/endpoint overrides
 ├── stacks/colibri/
 │   ├── Dockerfile            # Caddy + caddy-security (greenpau)
@@ -52,19 +55,24 @@ edge-stack/
 │   └── systemd/
 ├── stacks/strata/
 │   └── .env.example          # STRATA_API_KEY + listen/preset (real .env is gitignored)
+├── stacks/bmoe/
+│   ├── Caddyfile             # default BMOE paths: / UI + /api, /v1 Bearer API
+│   ├── docker-compose.yml    # reuses colibri-caddy image + shared portal identity
+│   └── .env.example          # BMOE_API_KEY + data dir + model/server settings
 ├── shared/
-│   └── caddy_users/          # users.json + MFA, shared by both stacks (gitignored)
+│   └── caddy_users/          # users.json + MFA, shared by all Caddy stacks (gitignored)
 ├── scripts/init-colibri-env.sh
 └── clients/                  # opencode, Continue, Cline/Roo, curl
 ```
 
-Both stacks live in this repo: `stacks/colibri` and `stacks/unsloth`. The
-unsloth files and their Caddy state were imported from the old `unsloth-stack`
-checkout. Set `UNSLOTH_DIR` in `edge.conf` only if you keep a copy elsewhere.
+All stacks live in this repo (`stacks/colibri`, `stacks/unsloth`,
+`stacks/strata` and `stacks/bmoe`). The unsloth files and their Caddy state were
+imported from the old `unsloth-stack` checkout. Set `UNSLOTH_DIR` in
+`edge.conf` only if you keep a copy elsewhere.
 
-**One identity for both.** The two Caddy containers mount the same
+**One identity for all.** The Caddy containers mount the same
 `shared/caddy_users` and use the same `JWT_SECRET`, so one password and one TOTP
-enrolment work for colibri and unsloth. Switching stacks keeps the portal
+enrolment work for colibri, unsloth and bmoe. Switching stacks keeps the portal
 session; you log in once. `init-colibri-env.sh` reuses unsloth's secret and
 bootstrap admin when it creates the colibri `.env`.
 
@@ -82,6 +90,11 @@ bootstrap admin when it creates the colibri `.env`.
      `UNSLOTH_AUTO_UPDATE=0` in `stacks/unsloth/.env` to manage it yourself.
    - **strata** must already be installed (`STRATA_BIN`); `up strata` checks
      Strata's signed update feed and applies engine updates automatically.
+   - **bmoe** (`bmoe-server` / `bmoe-cli`) is installed or updated by
+     BigMoeOnEdge's official installer/feed on `./run.sh up bmoe` (set
+     `BMOE_AUTO_UPDATE=0` in `stacks/bmoe/.env` to manage it yourself). The
+     CLI archive is small; CUDA/ROCm backend packs and models are downloaded
+     separately from the UI (Settings › Graphics and updates / Models).
 4. colibri listening on **loopback** with a key:
    ```bash
    ./start-here.sh --host 127.0.0.1    # from /data/repos/colibri
@@ -119,8 +132,9 @@ curl https://<COLIBRI_HOST>/v1/models \
 A `/v1` request **without** a Bearer (the browser's own calls) goes through the
 MFA session instead; no unauthenticated `/v1` is handed to the gateway.
 
-Because the apex is shared with unsloth, only one Caddy runs at a time: when
-colibri is up the host serves colibri, when unsloth is up it serves Studio.
+Because the apex is shared across the stacks, only one Caddy runs at a time:
+when colibri is up the host serves colibri, when unsloth is up it serves
+Studio, when bmoe is up it serves BigMoeOnEdge.
 
 ## Strata (local inference API)
 
@@ -187,21 +201,85 @@ for a serving model to stop; `STRATA_UPDATE_FEED` can override the feed URL or
 folder. Unlike unsloth, there is no remote shell installer involved — the
 update is Strata's own verified engine switch.
 
+## BigMoeOnEdge (streaming MoE server)
+
+BigMoeOnEdge runs MoE models larger than RAM by caching hot experts in memory
+and streaming the rest from flash, so its data/models folder must live on fast
+storage. `stacks/bmoe/.env.example` defaults `BMOE_DATA_DIR` to `/data/bmoe`
+(the NVMe disk on this host; the upstream default `~/.local/share/bigmoeonedge`
+is on `/home`). It starts `bmoe-server` on loopback (`127.0.0.1:8766`), with
+`--api-key-file`, `--models-only` and `--autoload`, and brings up its own
+`bmoe-caddy` edge.
+
+The public URLs use BMOE's **default paths, no prefix**:
+
+- `https://<COLIBRI_HOST>/` — BMOE web UI (MFA portal; trusted LAN bypass).
+  Enter `BMOE_API_KEY` in the page's API-key prompt; it stays in that browser.
+- `https://<COLIBRI_HOST>/api/...` — the UI's backend API, key-gated like
+  `/v1` (`Authorization: Bearer $BMOE_API_KEY` or `X-Api-Key`; bypasses the
+  portal so BMOE's bearer reaches the server unchanged).
+- `https://<COLIBRI_HOST>/v1/...` — OpenAI + Anthropic-compatible API,
+  requiring `Authorization: Bearer $BMOE_API_KEY` or `X-Api-Key`.
+
+```bash
+cd /data/repos/edge-stack
+cp stacks/bmoe/.env.example stacks/bmoe/.env
+# edit stacks/bmoe/.env: set BMOE_API_KEY (keep secret), BMOE_DATA_DIR=/data/bmoe,
+# optional BMOE_MODEL/BMOE_CONTEXT or extra args
+chmod 600 stacks/bmoe/.env
+
+./run.sh up bmoe --yes     # stops colibri/unsloth/strata, starts BMOE + bmoe-caddy
+./run.sh status
+```
+
+`up bmoe` installs/updates the official CLI when needed and checks the signed
+release feed, so the first run downloads the CLI (~24 MB). Set
+`BMOE_AUTO_UPDATE=0` to skip start-up updates; `./run.sh update bmoe --check`
+reports installed vs latest, and `./run.sh update bmoe` applies the official
+installer. Model downloads, CUDA/ROCm backend packs and settings live in
+`BMOE_DATA_DIR` (`/data/bmoe`), not in this repo.
+
+```bash
+curl https://<COLIBRI_HOST>/v1/models \
+  -H "Authorization: Bearer $BMOE_API_KEY"
+```
+
+Smoke-test path/security notes:
+
+- `bmoe-caddy` reuses the colibri Caddy image and shared portal users/JWT
+  secret; do not run it together with `colibri-caddy`, `caddy-proxy` or Strata's
+  colibri edge. `./run.sh up bmoe` stops them first; starting colibri, unsloth
+  or strata stops `bmoe-caddy` (and `up strata` stops the bmoe server too).
+- BMOE's server treats requests from the local reverse proxy as loopback, so
+  its "local only" routes (agent workspaces/shell, model deletion, backend
+  pack/update installs) are reachable by anyone who has both the portal/LAN
+  access and `BMOE_API_KEY`. Keep the key private; use `--chat-only` in
+  `BMOE_EXTRA_ARGS` if you want the UI without agent file/shell tools.
+- `bmoe-server` only answers loopback `Host` values, so the bmoe Caddyfile
+  rewrites `Host` (and the UI `Origin`) to the loopback upstream. The server is
+  launched with `--allow-origin https://<COLIBRI_HOST>` and
+  `http://<COLIBRI_HOST>` for same-origin browser writes.
+
 ## The switch
 
 ```bash
-./run.sh                     # interactive: 1) colibri, 2) unsloth, 3) strata, q) quit
-./run.sh up colibri          # switch (stops unsloth first)
-./run.sh up unsloth          # switch back (stops colibri)
+./run.sh                     # interactive: 1) colibri, 2) unsloth, 3) strata, 4) bmoe, q) quit
+./run.sh up colibri          # switch (stops the other public stacks)
+./run.sh up unsloth          # switch back (stops colibri/bmoe)
 ./run.sh up strata           # start Strata + public Caddy edge (no colibri app)
+./run.sh up bmoe             # start BigMoeOnEdge + default-path Caddy edge
 ./run.sh down colibri        # stop only this stack's proxy + app
 ./run.sh down strata
+./run.sh down bmoe
 ./run.sh down all
 ./run.sh update strata       # check/apply Strata updates in place
 ./run.sh update strata --check
+./run.sh update bmoe         # reinstall/update the BigMoeOnEdge CLI tools
+./run.sh update bmoe --check # compare installed vs signed-feed version
 ./run.sh status
 ./run.sh logs colibri
 ./run.sh logs strata
+./run.sh logs bmoe
 ```
 
 Non-interactive (cron, systemd, scripts):
@@ -214,10 +292,10 @@ EDGE_STACK=colibri ./run.sh up --yes
 ```
 
 `--no-app` manages only the Caddy proxy and leaves the colibri gateway /
-Unsloth Studio alone. `--edge` / `--no-edge` force or skip the Caddy proxy that
-`up strata` normally starts (default: `STRATA_AUTO_EDGE=1`). `--update` /
-`--no-update` force or skip Strata's update check for one invocation (the
-default is set by `STRATA_AUTO_UPDATE`).
+Unsloth Studio / bmoe server alone. `--edge` / `--no-edge` force or skip the
+Caddy proxy that `up strata` normally starts (default: `STRATA_AUTO_EDGE=1`).
+`--update` / `--no-update` force or skip the update check for one invocation
+(defaults set by `STRATA_AUTO_UPDATE` / `BMOE_AUTO_UPDATE`).
 
 ## Clients
 
@@ -225,17 +303,21 @@ Replace `YOUR-HOST` in the examples with your `COLIBRI_HOST`. The API base is
 always `https://YOUR-HOST/v1` — the same host as the UI, just the `/v1` path.
 
 - **opencode** (`~/.config/opencode/opencode.jsonc`): copy
-  `clients/opencode.jsonc`; export `COLIBRI_API_KEY`. The provider id makes the
-  model `colibri/qwen4-35b-a3b-colibri`.
+  `clients/opencode.jsonc`; export `COLIBRI_API_KEY` (and `BMOE_API_KEY` for
+  the included `bmoe/local` provider). The colibri model is
+  `colibri/qwen4-35b-a3b-colibri`; switch providers with `/models`.
 - **VS Code / Continue**: copy `clients/continue.yaml`, store
   `COLIBRI_API_KEY` as a Continue secret.
 - **VS Code / Cline or Roo Code**: `clients/cline.md` (OpenAI Compatible,
   base URL, key, model id).
-- **SDKs / aider**: `clients/openai.env.example`.
-- Smoke test: `clients/curl-example.sh`.
+- **SDKs / aider**: `clients/openai.env.example` (includes a BMOE example).
+- Smoke tests: `clients/curl-example.sh` (colibri) and
+  `clients/bmoe-curl-example.sh` (BigMoeOnEdge).
 
 Vendor agents run in Node (extension host), not a browser, so the Bearer API
-has no CORS involvement.
+has no CORS involvement. The same `/v1` URL works when BigMoeOnEdge is up:
+use `BMOE_API_KEY` and the model id reported by `https://YOUR-HOST/v1/models`
+(Anthropic-style `X-Api-Key` clients work too).
 
 ## Security model
 
@@ -251,9 +333,17 @@ has no CORS involvement.
   stripping `Authorization`, so the agent's token reaches the gateway as-is,
   and the browser session path still gets the key injected by the UI. Treat the
   key as a credential; rotate it if leaked.
-- **Only Caddy is public.** The colibri gateway/UI and Unsloth Studio bind
-  `127.0.0.1`; Caddy is the only process on `:80/:443`, and trusted LANs reach
-  the apps through Caddy's LAN bypass, not by hitting their ports directly.
+- **BMOE edge**: `bmoe-caddy` serves BMOE's default paths (`/` UI behind
+  MFA/LAN; `/api` UI backend and `/v1` API both key-gated by `Bearer` /
+  `X-Api-Key`). BMOE receives a loopback `Host` from Caddy and validates
+  `BMOE_API_KEY` itself. Because the proxy collapses remote clients to loopback,
+  BMOE's local-only routes are not additionally peer-restricted at the edge;
+  protect and rotate `BMOE_API_KEY`. Keep `bmoe-server` bound to
+  `127.0.0.1:8766`; never expose its port.
+- **Only Caddy is public.** The colibri gateway/UI, Unsloth Studio, Strata
+  (`127.0.0.1:10001`) and `bmoe-server` (`127.0.0.1:8766`) bind loopback;
+  Caddy is the only process on `:80/:443`, and trusted LANs reach the apps
+  through Caddy's LAN bypass, not by hitting their ports directly.
 - **Never** expose `8000`/`8790` directly. They should bind `127.0.0.1`.
 - Optional hardening: add a `remote_ip` allowlist to the `@api_bearer` route, or
   a second Caddy `basic_auth` for clients that can send both Basic and Bearer.
@@ -278,7 +368,10 @@ sudo rm -rf shared/caddy_users
 
 `stacks/colibri/systemd/colibri-caddy.service` is provided if you want the
 Caddy stack to survive reboots; do not enable it together with the unsloth
-Caddy unit.
+Caddy unit. BMOE's data/models/backend packs/logs live under
+`BMOE_DATA_DIR` (`/data/bmoe`), not `stacks/bmoe`; back up that folder if you
+want to keep downloaded models and settings. `stacks/bmoe/.env` is gitignored
+like the other stack env files.
 
 ## Troubleshooting
 
@@ -292,3 +385,6 @@ Caddy unit.
 | ACME fails | DNS does not resolve here, or 80/443 not reachable |
 | `bind: address already in use` | the other Caddy is still running; use `./run.sh up ...`, which stops it first |
 | `Colibri gateway is bound beyond loopback` warning | restart with `./start-here.sh --host 127.0.0.1` |
+| BMOE UI/API 403 `cross-origin request refused` | missing `--allow-origin` for the public host (run via `./run.sh up bmoe`) or `Host` not rewritten in `stacks/bmoe/Caddyfile` |
+| BMOE UI 502 / `/health` 503 | BMOE backend is down or still probing/loading; check `./run.sh logs bmoe` and `./run.sh status` |
+| BMOE `/v1` 401 | missing/wrong `BMOE_API_KEY` in `Authorization: Bearer` / `X-Api-Key` |
